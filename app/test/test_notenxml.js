@@ -324,6 +324,33 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
       gleich(N.texte(S, 3).map((t) => t.text + "/" + t.sprung), ["⊕ zur Coda/zurCoda"], "Coda-Kopf in der Textliste");
       const A = stueck(["@", "@" + '<direction><direction-type><words>Fine</words></direction-type></direction>', "@" + '<direction><direction-type><words>D.C. al Fine</words></direction-type></direction>']);
       gleich([N.spruengeAuszeichnen(A), N.ablaufText(A)], [2, "1–3 · 1–2"], "ältere Datei: Sprungtexte ohne Abspiel-Angabe werden ausgezeichnet");
+      // ---------- Gabeln ----------
+      const K = (art, nr = 1) => `<direction placement="below"><direction-type><wedge type="${art}" number="${nr}"/></direction-type></direction>`;
+      const G = stueck([K("crescendo") + "@", "@" + K("stop"), K("diminuendo", 2) + "@" + K("stop", 2), "@"]);
+      gleich([N.texte(G, 1).map((t) => `${t.text}/${t.gabel}/${t.bis}`), N.texte(G, 3).map((t) => `${t.text}/${t.bis}`), N.texte(G, 2).length],
+             [["< Crescendo/crescendo/2"], ["> Decrescendo/3"], 0], "Gabeln in der Textliste (nur ihr Anfang, mit dem Takt ihres Endes)");
+      N.textEntfernen(N.texte(G, 1)[0].el);
+      gleich([G.getElementsByTagName("wedge").length, N.texte(G, 3).length], [2, 1], "Löschen nimmt Anfang und Ende der Gabel weg, die andere bleibt");
+      const neu = N.gabelEinfuegen(G, 4, "crescendo", null);
+      const reiheG = (nr) => Array.from(N.takt(G, nr).children).map((k) => k.tagName === "direction" ? k.querySelector("wedge").getAttribute("type") + k.querySelector("wedge").getAttribute("number") : k.tagName).join(" ");
+      gleich([reiheG(4), N.texte(G, 4)[0].bis, N.gabelVerlaengern(neu)], ["crescendo1 note stop1", 4, false], "neue Gabel über den Takt; nach dem letzten Takt geht es nicht weiter");
+      const H = stueck(["@", "@", "@"]);
+      const h1 = N.gabelEinfuegen(H, 1, "crescendo", null);
+      N.gabelEinfuegen(H, 1, "diminuendo", null);              // überschneidet sich: bekommt eine andere Nummer
+      gleich([Array.from(N.takt(H, 1).querySelectorAll("wedge")).map((w) => w.getAttribute("type") + w.getAttribute("number")).join(" "),
+              N.gabelVerlaengern(h1), N.texte(H, 1).map((t) => t.bis).join(",")],
+             ["crescendo1 diminuendo2 stop1 stop2", true, "2,1"], "überschneidende Gabeln bekommen verschiedene Nummern; verlängern rückt das richtige Ende");
+      // Lautstärke: p, Crescendo über Takt 2 bis zum f in Takt 3, dort sfz-Akzent
+      const DY = (z) => `<direction placement="below"><direction-type><dynamics><${z}/></dynamics></direction-type></direction>`;
+      const L = stueck([DY("p") + "@", K("crescendo") + "@" + K("stop"), DY("f") + DY("sfz") + "@", K("diminuendo") + "@" + K("stop")]);
+      const ang = N.lautstaerkeAngaben(L);
+      gleich(ang.map((l) => l.map((e) => `${e.art}@${e.t}`).join(" ")), ["stufe@0", "cresc@0 ende@4", "stufe@0 akzent@0", "dim@0 ende@4"],
+             "Dynamik und Gabeln mit ihrer Zeit im Takt (Viertel)");
+      const pegel = N.pegelVerlauf(ang, [4, 4, 4, 4]);
+      const r2 = (x) => Math.round(x * 100) / 100;
+      gleich([pegel(0, 0), pegel(1, 0), pegel(1, 2), pegel(2, 0), pegel(2, 1), pegel(3, 0), pegel(3, 2)].map(r2),
+             [0.65, 0.65, 0.93, 1.68, 1.2, 1.2, 1.06], "Lautstärke: p, Crescendo bis f, Akzent nur auf der Note, Decrescendo ohne Ziel ein Drittel leiser");
+      gleich(N.pegelVerlauf(N.lautstaerkeAngaben(stueck(["@", "@"])), [4, 4])(1, 2), 1, "ohne Angaben: gleich laut");
       }
       return pr;
     }, XML);

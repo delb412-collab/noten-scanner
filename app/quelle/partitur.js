@@ -625,9 +625,10 @@ const Partitur = (() => {
       const wort = document.createElement("span");
       wort.textContent = t.text;
       if (t.zeichen) wort.className = "rahmen";
-      if (SPRUNG_BEDEUTUNG[t.sprung]) {
+      const hinweis = SPRUNG_BEDEUTUNG[t.sprung] || (t.gabel ? (t.bis && t.bis !== editorTakt ? `bis Takt ${t.bis}` : "in diesem Takt") : "");
+      if (hinweis) {
         const klein = document.createElement("small");
-        klein.textContent = SPRUNG_BEDEUTUNG[t.sprung];
+        klein.textContent = hinweis;
         wort.appendChild(klein);
       }
       const weg = document.createElement("button");
@@ -639,7 +640,22 @@ const Partitur = (() => {
         textAendern(() => NotenXML.textEntfernen(t.el));
         textListeZeichnen();
       });
-      li.append(wort, weg);
+      li.append(wort);
+      if (t.gabel) {                                  // Gabel einen Takt weiterführen
+        const laenger = document.createElement("button");
+        laenger.type = "button";
+        laenger.className = "knopf";
+        laenger.textContent = "+1 Takt";
+        laenger.setAttribute("aria-label", `${t.text} einen Takt länger`);
+        laenger.addEventListener("click", () => {
+          let ok = false;
+          textAendern(() => { ok = NotenXML.gabelVerlaengern(t.el); });
+          textListeZeichnen();
+          melden(ok ? "Gabel um einen Takt verlängert" : "Danach folgt kein Takt mehr");
+        });
+        li.append(laenger);
+      }
+      li.append(weg);
       liste.appendChild(li);
     });
   }
@@ -675,6 +691,16 @@ const Partitur = (() => {
           : NotenXML.textEinfuegen(P.doc, editorTakt, k.dataset.text, null)));
         textListeZeichnen();
         melden(`„${k.textContent.trim()}“ gesetzt`);
+      });
+    }
+    for (const k of document.querySelectorAll("#text-gabeln button")) {
+      k.addEventListener("click", () => {
+        if (editorTakt === null) return;
+        const m = NotenXML.takt(P.doc, editorTakt);
+        const note = m && NotenXML.noten(m)[editorAuswahl];
+        textAendern(() => NotenXML.gabelEinfuegen(P.doc, editorTakt, k.dataset.gabel, note ? note.el : null));
+        textListeZeichnen();
+        melden(`${k.dataset.gabel === "crescendo" ? "Crescendo" : "Decrescendo"}-Gabel bis zum Taktende gesetzt`);
       });
     }
     $("#takt-einfuegen").addEventListener("click", () =>
@@ -809,7 +835,10 @@ const Partitur = (() => {
       linear[i].noten = vor.noten.map((x) => ({ ...x, roh: x.roh - vor.t + linear[i].t, id: zeichen.id || x.id }));
     }
     const bloecke = NotenXML.spielBloecke(P.doc);
-    const folge = bloecke.length === linear.length ? NotenXML.ablauf(P.doc, bloecke) : linear.map((_, i) => i);
+    const passend = bloecke.length === linear.length;
+    const folge = passend ? NotenXML.ablauf(P.doc, bloecke) : linear.map((_, i) => i);
+    // Lautstärke: Dynamik (p, mf, f …) und Gabeln, in der Reihenfolge des Notenbilds (Viertel = 500 ms)
+    const pegel = passend ? NotenXML.pegelVerlauf(NotenXML.lautstaerkeAngaben(P.doc, bloecke), linear.map((b) => (b.ende - b.t) / 500)) : null;
     const noten = [];
     const takteZeit = [];                           // Blockanfänge in Abspielreihenfolge (ms bei ♩ = 120)
     const weisen = new Map();
@@ -820,7 +849,10 @@ const Partitur = (() => {
       for (const x of b.noten) {
         if (!weisen.has(x.id)) weisen.set(x.id, spielweise(x.id));
         const roh = x.roh - b.t + versatz;
-        noten.push({ ...x, roh, zeit: (roh / 1000) * faktor, dauer: Math.max(0.05, (x.rohDauer / 1000) * faktor), ...weisen.get(x.id) });
+        const eintrag = { ...x, roh, zeit: (roh / 1000) * faktor, dauer: Math.max(0.05, (x.rohDauer / 1000) * faktor), ...weisen.get(x.id) };
+        const f = pegel ? pegel(i, (x.roh - b.t) / 500) : 1;
+        if (Math.abs(f - 1) > 0.005) eintrag.lautstaerke = (eintrag.lautstaerke || 0.22) * f;
+        noten.push(eintrag);
       }
       versatz += b.ende - b.t;
     }

@@ -159,7 +159,7 @@ dialog.blatt { position: fixed; inset: auto 0 0 0; margin: 0; width: 100%; max-w
 .takt-fuss .haupt { flex: 1 1 auto; }
 .textliste { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
 .textliste li { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 17px; }
-.textliste li > span { overflow-wrap: anywhere; }
+.textliste li > span { flex: 1; overflow-wrap: anywhere; }
 .textliste .rahmen { border: 2px solid var(--text); border-radius: 3px; padding: 0 8px; font-weight: 700; }
 .textliste .knopf { flex: none; min-height: 44px; padding: 6px 14px; }
 .textliste small { display: block; color: var(--grau); font-size: 13px; }

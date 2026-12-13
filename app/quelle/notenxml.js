@@ -852,6 +852,16 @@ const NotenXML = (() => {
         const sprung = !klang ? "" : klang.hasAttribute("segno") ? "segno" : klang.hasAttribute("tocoda") ? "zurCoda"
           : klang.hasAttribute("coda") ? "coda" : klang.getAttribute("fine") ? "fine"
           : klang.getAttribute("dacapo") === "yes" ? "dacapo" : klang.hasAttribute("dalsegno") ? "dalsegno" : "";
+        const keil = kind(typ, "wedge");
+        if (keil) {                                   // Gabel: nur ihr Anfang steht in der Liste
+          const art = keil.getAttribute("type");
+          if (art === "crescendo" || art === "diminuendo") {
+            const ende = gabelEnde(d);
+            const bis = ende ? Number(ende.parentNode.getAttribute("number")) : null;
+            aus.push({ el: d, text: art === "crescendo" ? "< Crescendo" : "> Decrescendo", zeichen: false, sprung: "", gabel: art, bis });
+          }
+          continue;
+        }
         if (kind(typ, "segno")) { aus.push({ el: d, text: "Segno", zeichen: false, sprung: "segno" }); continue; }
         if (kind(typ, "coda")) { aus.push({ el: d, text: sprung === "zurCoda" ? "⊕ zur Coda" : "⊕ Coda", zeichen: false, sprung: sprung || "coda" }); continue; }
         const el = kind(typ, "rehearsal") || kind(typ, "words");
@@ -965,7 +975,186 @@ const NotenXML = (() => {
   }
 
   function textEntfernen(el) {
-    if (el && el.parentNode) el.remove();
+    if (!el || !el.parentNode) return;
+    const ende = gabelEnde(el);                          // eine Gabel verschwindet ganz
+    if (ende) ende.remove();
+    el.remove();
+  }
+
+  /* ---------- Gabeln (Crescendo, Decrescendo) ---------- */
+
+  function keilVon(d) {
+    const typ = d && kind(d, "direction-type");
+    return typ ? kind(typ, "wedge") : null;
+  }
+
+  /** Zum Anfang einer Gabel (direction mit <wedge type="crescendo|diminuendo">) die Richtung mit ihrem
+   *  Ende: die nächste Ende-Marke mit derselben Nummer; null, wenn keine folgt. */
+  function gabelEnde(d) {
+    const keil = keilVon(d);
+    if (!keil || !["crescendo", "diminuendo"].includes(keil.getAttribute("type"))) return null;
+    const nummer = keil.getAttribute("number") || "1";
+    const alle = Array.from(d.ownerDocument.getElementsByTagName("wedge"));
+    for (const k of alle.slice(alle.indexOf(keil) + 1)) {
+      if ((k.getAttribute("number") || "1") !== nummer) continue;
+      return k.getAttribute("type") === "stop" ? k.parentNode.parentNode : null;
+    }
+    return null;
+  }
+
+  function keilRichtung(doc, art, nummer) {
+    const d = doc.createElement("direction");
+    d.setAttribute("placement", "below");
+    const typ = doc.createElement("direction-type");
+    const keil = doc.createElement("wedge");
+    keil.setAttribute("type", art);
+    keil.setAttribute("number", String(nummer));
+    typ.appendChild(keil);
+    d.appendChild(typ);
+    return d;
+  }
+
+  /** Nummern so vergeben, dass sich die neue Gabel mit keiner anderen derselben Nummer überschneidet. */
+  function gabelNummerieren(anfang, ende) {
+    const alle = Array.from(anfang.ownerDocument.getElementsByTagName("wedge"));
+    const a = alle.indexOf(keilVon(anfang)), e = alle.indexOf(keilVon(ende));
+    const belegt = new Set();
+    const offen = new Set();
+    alle.forEach((k, i) => {
+      if (i === a || i === e) return;
+      const nr = k.getAttribute("number") || "1";
+      if (i < a) { if (k.getAttribute("type") === "stop") offen.delete(nr); else offen.add(nr); }
+      else if (i < e) belegt.add(nr);
+    });
+    let nr = 1;
+    while (offen.has(String(nr)) || belegt.has(String(nr))) nr++;
+    keilVon(anfang).setAttribute("number", String(nr));
+    keilVon(ende).setAttribute("number", String(nr));
+  }
+
+  /** Gabel setzen: art "crescendo" oder "diminuendo", von der gewählten Note (ohne: vom Taktanfang)
+   *  bis zum Ende des Takts (bei einer Mehrtaktpause: des Blocks). */
+  function gabelEinfuegen(doc, nr, art, vorNote) {
+    const block = taktBlock(doc, nr);
+    if (!block || !["crescendo", "diminuendo"].includes(art)) return null;
+    const alle = takte(doc);
+    const m = alle[block.start], letzter = alle[block.ende];
+    const anfang = keilRichtung(doc, art, 1), ende = keilRichtung(doc, "stop", 1);
+    letzter.insertBefore(ende, textStelle(letzter, true, null));
+    m.insertBefore(anfang, textStelle(m, false, vorNote));
+    gabelNummerieren(anfang, ende);
+    return anfang;
+  }
+
+  /** Gabel um einen Takt verlängern: ihr Ende rückt ans Ende des nächsten Takts. false, wenn keiner folgt. */
+  function gabelVerlaengern(anfang) {
+    const ende = gabelEnde(anfang);
+    if (!ende) return false;
+    const doc = anfang.ownerDocument;
+    const alle = takte(doc);
+    const i = alle.indexOf(ende.parentNode);
+    // ein Ende vor der ersten Note gilt schon für den Anfang dieses Takts: dann reicht dieser Takt
+    const vorNoten = !Array.from(ende.parentNode.children).slice(0, Array.from(ende.parentNode.children).indexOf(ende)).some((k) => k.tagName === "note");
+    const ziel = vorNoten ? alle[i] : alle[i + 1];
+    if (!ziel) return false;
+    const block = taktBlock(doc, Number(ziel.getAttribute("number")));
+    const letzter = block ? alle[block.ende] : ziel;
+    ende.remove();
+    letzter.insertBefore(ende, textStelle(letzter, true, null));
+    gabelNummerieren(anfang, ende);
+    return true;
+  }
+
+  /* ---------- Lautstärke beim Abspielen: Dynamik und Gabeln ---------- */
+
+  // Lautstärke je Dynamikzeichen, mf = 1; Akzent-Zeichen (sf, sfz …) gelten nur für die Note an der Stelle
+  const DYNAMIK = { pppp: 0.32, ppp: 0.4, pp: 0.5, p: 0.65, mp: 0.82, mf: 1, f: 1.2, ff: 1.4, fff: 1.55, ffff: 1.65, fp: 0.65, sfp: 0.65, pf: 1.2 };
+  const AKZENT = ["sf", "sfz", "sffz", "fz", "rf", "rfz", "sfzp", "fp", "sfp"];
+
+  /** Dynamik und Gabeln je Spielblock (Liste wie spielBloecke) mit ihrer Zeit im Block in Vierteln:
+   *  [[{t, art: "stufe"|"akzent"|"cresc"|"dim"|"ende", stufe?, nummer?}], …] */
+  function lautstaerkeAngaben(doc, bloecke) {
+    const alle = takte(doc);
+    return (bloecke || spielBloecke(doc)).map((b) => {
+      const aus = [];
+      let vorher = 0;                                    // Dauer der vorigen Takte im Block (Mehrtaktpause)
+      for (const m of alle.slice(b.start, b.ende + 1)) {
+        let pos = 0, laenge = 0;
+        const dynamik = (dyn, t) => {
+          for (const z of Array.from(dyn.children)) {
+            const name = z.tagName;
+            if (AKZENT.includes(name)) aus.push({ t, art: "akzent" });
+            if (DYNAMIK[name]) aus.push({ t, art: "stufe", stufe: DYNAMIK[name] });
+          }
+        };
+        for (const el of Array.from(m.children)) {
+          if (el.tagName === "note") {
+            for (const nt of kinder(el, "notations")) for (const dyn of kinder(nt, "dynamics")) dynamik(dyn, (vorher + pos) / TEILE);
+            if (!kind(el, "chord") && !kind(el, "grace")) pos += Number(text(el, "duration", "0")) || 0;
+          } else if (el.tagName === "backup") {
+            pos -= Number(text(el, "duration", "0")) || 0;
+          } else if (el.tagName === "forward") {
+            pos += Number(text(el, "duration", "0")) || 0;
+          } else if (el.tagName === "direction") {
+            const t = (vorher + pos + (Number(text(el, "offset", "0")) || 0)) / TEILE;
+            for (const typ of kinder(el, "direction-type")) {
+              for (const dyn of kinder(typ, "dynamics")) dynamik(dyn, t);
+              const keil = kind(typ, "wedge");
+              if (keil) {
+                const art = { crescendo: "cresc", diminuendo: "dim", stop: "ende" }[keil.getAttribute("type")];
+                if (art) aus.push({ t, art, nummer: keil.getAttribute("number") || "1" });
+              }
+            }
+          }
+          laenge = Math.max(laenge, pos);
+        }
+        vorher += laenge;
+      }
+      return aus;
+    });
+  }
+
+  /** Lautstärkeverlauf aus lautstaerkeAngaben und den Blocklängen (in Vierteln, Reihenfolge des Notenbilds):
+   *  Funktion (Block, Zeit im Block in Vierteln) -> Faktor (mf = 1). Eine Gabel führt zur Dynamik, die an
+   *  ihrem Ende steht; ohne solche wird es ein Drittel lauter bzw. leiser. */
+  function pegelVerlauf(angaben, laengen) {
+    const anfang = [];
+    const ereignisse = [];
+    let versatz = 0;
+    angaben.forEach((liste, i) => {
+      anfang.push(versatz);
+      for (const e of liste) ereignisse.push({ ...e, T: versatz + e.t });
+      versatz += laengen[i] || 0;
+    });
+    const rang = { ende: 0, stufe: 1, akzent: 2, cresc: 3, dim: 3 };
+    ereignisse.sort((a, b) => a.T - b.T || rang[a.art] - rang[b.art]);
+    const stuecke = [];                                  // ab T: von L0 bis T1 auf L1, danach L1
+    const akzente = [];
+    let L = 1;
+    ereignisse.forEach((e, k) => {
+      if (e.art === "stufe") {
+        L = e.stufe;
+        stuecke.push({ T: e.T, L0: L, T1: e.T, L1: L });
+      } else if (e.art === "akzent") {
+        akzente.push(e.T);
+      } else if (e.art === "cresc" || e.art === "dim") {
+        const rest = ereignisse.slice(k + 1);
+        const ende = rest.find((x) => x.art === "ende" && x.nummer === e.nummer);
+        const T1 = ende ? ende.T : (rest.find((x) => x.art === "stufe") || { T: e.T + 4 }).T;
+        const ziel = rest.find((x) => x.art === "stufe" && x.T >= T1 - 0.26 && x.T <= T1 + 1.01);
+        const L1 = ziel ? ziel.stufe : Math.min(1.6, Math.max(0.4, e.art === "cresc" ? L * 1.3 : L / 1.3));
+        if (T1 > e.T) stuecke.push({ T: e.T, L0: L, T1, L1 });
+        L = L1;
+      }
+    });
+    return (block, t) => {
+      const T = (anfang[block] || 0) + t;
+      let s = null;
+      for (const x of stuecke) { if (x.T <= T + 1e-6) s = x; else break; }
+      let f = !s ? 1 : T >= s.T1 ? s.L1 : s.L0 + ((s.L1 - s.L0) * (T - s.T)) / (s.T1 - s.T);
+      if (akzente.some((a) => Math.abs(a - T) < 0.02)) f *= 1.4;
+      return f;
+    };
   }
 
   /* ---------- Artikulationen ---------- */
@@ -1236,5 +1425,6 @@ const NotenXML = (() => {
     spielBloecke, ablauf, ablaufText,
     sprungArt, spruengeAuszeichnen, zeichenEinfuegen,
     kreuzUmschalten,
+    gabelEinfuegen, gabelVerlaengern, gabelEnde, lautstaerkeAngaben, pegelVerlauf,
   };
 })();
