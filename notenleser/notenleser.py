@@ -1138,6 +1138,7 @@ def erkennen(bildpfad, schluessel_vorgabe=True, reparatur=True):
     import bildpruefung
     if bildpruefung.OCR_FEHLER:
         protokoll(f"Texterkennung (Pausenzahlen) nicht verfügbar: {bildpruefung.OCR_FEHLER}")
+    neue = notenlage_schaerfen(neue, bildpfad)
     try:
         neue = akkorde_pruefen(neue, bildpfad)
     except Exception as fehler:                       # Gegenprobe ist eine Zugabe – nie daran scheitern
@@ -1374,6 +1375,122 @@ def _zeilen_hinweise(stimme):
         if ys:
             hinweis[zz] = float(np.median(ys))
     return schl_je, zeile_von, hinweis
+
+
+def _kopfprofil(seite):
+    """Füllung der Notenkopf-Maske (Segmentierungsnetz von homr) in einem kopfgroßen Fenster entlang einer
+    Zeile: profil(y, x_von, x_bis) -> (x-Werte im Eingabebild, Füllung 0..1); None ohne Maske."""
+    import cv2
+    maske, zu_eingabe = ZUSTAND.get("kopf_maske"), ZUSTAND.get("zu_eingabe")
+    if maske is None or zu_eingabe is None:
+        return None
+    p0, p1 = zu_eingabe((0.0, 0.0)), zu_eingabe((1000.0, 1000.0))
+    sx, sy = (p1[0] - p0[0]) / 1000.0, (p1[1] - p0[1]) / 1000.0
+    integral = cv2.integral(maske)
+    ab_m = seite.ab / sx
+    h, w = maske.shape
+
+    def profil(y, x_von, x_bis):
+        ym = (y - p0[1]) / sy
+        y0, y1 = int(max(0, ym - 0.35 * ab_m)), int(min(h, ym + 0.35 * ab_m))
+        xm = np.arange(max(0, int((x_von - p0[0]) / sx)), min(w - 1, int((x_bis - p0[0]) / sx)))
+        if y1 <= y0 or len(xm) == 0:
+            return np.zeros(0), np.zeros(0)
+        x0 = np.clip((xm - 0.5 * ab_m).astype(int), 0, w)
+        x1 = np.clip((xm + 0.5 * ab_m).astype(int), 0, w)
+        summe = integral[y1, x1] - integral[y0, x1] - integral[y1, x0] + integral[y0, x0]
+        return p0[0] + xm * sx, summe / np.maximum(1, (x1 - x0) * (y1 - y0))
+    return profil
+
+
+@_zugabe()
+def notenlage_schaerfen(stimmen, bildpfad):
+    """homr schätzt die Lage eines Zeichens im Bild aus der Aufmerksamkeit des Decoders: meist auf einen halben
+    Linienabstand genau, bei etwa jeder zehnten Note aber zwei und mehr Linienabstände daneben (dann landen
+    Texte, Gabeln und Prüfungen an der falschen Note). Das Segmentierungsnetz markiert die Notenköpfe dagegen
+    genau. Je Zeile werden die Noten der Reihe nach den markierten Köpfen auf ihrer Tonhöhe zugeordnet
+    (dynamische Programmierung: kurze Wege, volle Köpfe, die Reihenfolge bleibt); wo kein Kopf passt, bleibt
+    die alte Lage. Gemessen an gesetzten Seiten und Fotos: Noten mehr als einen Linienabstand daneben
+    19 -> 3 bzw. 29 -> 4 von 165, keine schlechter."""
+    import bildpruefung
+    seite = ZUSTAND.get("seite")
+    profil = _kopfprofil(seite) if seite is not None else None
+    if profil is None:
+        return stimmen
+    ab = seite.ab
+    pruefer = bildpruefung.Kopfpruefer.__new__(bildpruefung.Kopfpruefer)
+    pruefer.seite = seite
+    FENSTER, SCHWELLE, WEG, BLEIBEN, ABSTAND = 10.0, 0.6, 0.1, 1.2, 0.5
+    verschoben = weit = 0
+    for stimme in stimmen:
+        schl_je, zeile_von, hinweis = _zeilen_hinweise(stimme)
+        spalten = []                                    # je Zeile: Gruppen gleichzeitiger Noten mit Lage
+        for g in _gruppen(stimme):
+            noten = [i for i in g if stimme[i].rhythm.startswith("note") and not _ist_vorschlag(stimme[i])
+                     and stimme[i].pitch not in (nonote, empty) and stimme[i].image_coordinates is not None]
+            if noten and zeile_von[noten[0]] in hinweis:
+                spalten.append(noten)
+        for zz in sorted(set(zeile_von[sp[0]] for sp in spalten)):
+            zeile = [sp for sp in spalten if zeile_von[sp[0]] == zz]
+            kandidaten, soll = [], []
+            for sp in zeile:
+                x0 = float(stimme[sp[0]].image_coordinates[0])
+                ys = [pruefer.soll_y(x0, hinweis[zz], stimme[i].pitch, schl_je[i]) for i in sp]
+                soll.append(ys)
+                xs, fuellung = None, None
+                for y in ys:                            # Akkord: der am besten passende Kopf zählt
+                    xx, ff = profil(y, x0 - FENSTER * ab, x0 + FENSTER * ab)
+                    if xs is None or len(xx) != len(xs):
+                        xs, fuellung = xx, ff
+                    else:
+                        fuellung = np.maximum(fuellung, ff)
+                k = []
+                if xs is not None and len(fuellung) > 2:
+                    spitzen = np.flatnonzero((fuellung[1:-1] >= fuellung[:-2]) & (fuellung[1:-1] > fuellung[2:])
+                                             & (fuellung[1:-1] >= SCHWELLE)) + 1
+                    k = [(float(xs[i]), float(fuellung[i])) for i in sorted(spitzen, key=lambda i: -fuellung[i])[:8]]
+                kandidaten.append(k)
+            # kürzester Weg: Kosten je Spalte, zuletzt belegter Kopf, Vorgänger
+            kosten, letzte, zurueck = [], [], []
+            for c, (sp, k) in enumerate(zip(zeile, kandidaten)):
+                x0 = float(stimme[sp[0]].image_coordinates[0])
+                ck, lk, zk = [], [], []
+                for x, f in k + [(None, None)]:
+                    eigen = BLEIBEN if x is None else WEG * abs(x - x0) / ab + 3 * max(0.0, 0.9 - f) / 0.9
+                    if c == 0:
+                        ck.append(eigen)
+                        lk.append(-1e18 if x is None else x)
+                        zk.append(-1)
+                        continue
+                    bester, bj = 1e18, -1
+                    for j, vorher in enumerate(kosten[-1]):
+                        if x is not None and letzte[-1][j] > x - ABSTAND * ab:
+                            continue
+                        if vorher + eigen < bester:
+                            bester, bj = vorher + eigen, j
+                    ck.append(bester)
+                    zk.append(bj)
+                    lk.append(x if x is not None else (letzte[-1][bj] if bj >= 0 else -1e18))
+                kosten.append(ck)
+                letzte.append(lk)
+                zurueck.append(zk)
+            if not kosten:
+                continue
+            j = int(np.argmin(kosten[-1]))
+            for c in range(len(zeile) - 1, -1, -1):
+                x, _ = (kandidaten[c] + [(None, None)])[j]
+                if x is not None:
+                    alt = float(stimme[zeile[c][0]].image_coordinates[0])
+                    for i, y in zip(zeile[c], soll[c]):
+                        stimme[i].image_coordinates = (x, float(y))
+                    if abs(x - alt) > 1.0 * ab:
+                        verschoben += 1
+                        weit += abs(x - alt) > 2.0 * ab
+                j = zurueck[c][j]
+    if verschoben:
+        protokoll(f"Notenlage am Bild nachgeschärft: {verschoben} Noten um mehr als einen Linienabstand"
+                  f" (davon {weit} um mehr als zwei)")
+    return stimmen
 
 
 def akkorde_pruefen(stimmen, bildpfad):
@@ -1902,6 +2019,92 @@ def texte_einsetzen(wurzel):
     return wurzel
 
 
+@_zugabe()
+def gabeln_einsetzen(wurzel):
+    """Crescendo- und Decrescendo-Gabeln (homr kennt sie nicht) nach dem Bild setzen: Anfang vor die Note,
+    unter der die Gabel beginnt; Ende vor die Note, an der sie aufhört – hört sie hinter einer Note auf (vor
+    der nächsten oder vor dem Taktstrich), gilt sie bis zum Ende dieser Note. Unter oder über der Zeile, wie
+    im Bild."""
+    seite = ZUSTAND.get("seite")
+    if seite is None:
+        return wurzel
+    import bildpruefung
+    gabeln = bildpruefung.gabeln_suchen(seite)
+    if not gabeln:
+        return wurzel
+    ab = seite.ab
+    mitte_x = seite.bild.shape[1] / 2
+    zeile = {k: i for i, k in enumerate(sorted(range(len(seite.systeme)), key=lambda k: float(seite.systeme[k][2]["verlauf"](mitte_x))))}
+    gesetzt = Counter()
+    for teil in wurzel.iter("part"):
+        takte = teil.findall("measure")
+        je_system = _einheiten_je_system(takte, seite)
+        if not je_system:
+            continue
+        takt_nr = {id(t): i for i, t in enumerate(takte)}
+
+        def noten(system):
+            """Noten der Zeile, vor die eine Angabe darf (keine Akkord-Folgenoten), nach ihrer Lage im Bild."""
+            liste = []
+            for e in je_system.get(system, []):
+                for takt in takte[takt_nr[id(e["erster"])]:takt_nr[id(e["letzter"])] + 1]:
+                    for el in takt:
+                        if el.tag == "note" and el.find("chord") is None and el.find("grace") is None:
+                            pos = bildpruefung._imgpos(el)
+                            if pos is not None:
+                                liste.append((pos[0], takt, el))
+            return sorted(liste, key=lambda v: v[0])
+
+        def stelle(takt, note):
+            """Ordnung für „vorher/nachher“: (Takt, Platz im Takt); note None = Taktende."""
+            return (takt_nr[id(takt)], list(takt).index(note) if note is not None else len(takt))
+
+        def einsetzen(takt, note, element):
+            if note is None:
+                rechts = next((i for i, el in enumerate(takt) if el.tag == "barline" and el.get("location", "right") == "right"), len(takt))
+                takt.insert(rechts, element)
+            else:
+                takt.insert(list(takt).index(note), element)
+
+        def keil(art, platz, nummer):
+            d = ET.Element("direction", placement=platz)
+            ET.SubElement(ET.SubElement(d, "direction-type"), "wedge", type=art, number=str(nummer))
+            return d
+
+        for nummer, g in enumerate(sorted(gabeln, key=lambda g: (zeile.get(g["system"], 0), g["x0"]))):
+            zeile_noten = noten(g["system"])
+            if not zeile_noten:
+                continue
+            # Anfang: vor die erste Note ab dem linken Ende (die Kopfmitte liegt etwas rechts davon)
+            vorne = [(t, n) for x, t, n in zeile_noten if x >= g["x0"] - 1.0 * ab]
+            if not vorne:
+                continue
+            start = vorne[0]
+            # Ende: Endet die Gabel an einer Note, gilt sie bis zu deren Anfang; endet sie dahinter (vor dem
+            # Taktstrich oder der nächsten Note), bis zum Ende dieser Note.
+            davor = [(x, t, n) for x, t, n in zeile_noten if x <= g["x1"] + 0.5 * ab]
+            x, t, n = davor[-1] if davor else zeile_noten[0]
+            if g["x1"] - x <= 1.0 * ab:
+                stop = (t, n)
+            else:
+                danach = [(t2, n2) for x2, t2, n2 in zeile_noten if t2 is t and x2 > x]
+                stop = danach[0] if danach else (t, None)
+            if stelle(*stop) <= stelle(*start):         # sehr kurze Gabel unter einer Note: bis zu deren Ende
+                folgende = [(t2, n2) for x2, t2, n2 in zeile_noten if stelle(t2, n2) > stelle(*start)]
+                naechste = min(folgende, key=lambda v: stelle(*v)) if folgende else None
+                stop = naechste if naechste is not None and naechste[0] is start[0] else (start[0], None)
+            oben = float(seite.systeme[g["system"]][0]["verlauf"]((g["x0"] + g["x1"]) / 2))
+            platz = "above" if g["y"] < oben else "below"
+            nr = 1 + nummer % 2                          # aufeinanderfolgende Gabeln (< >) nicht verwechseln
+            einsetzen(*stop, keil("stop", platz, nr))   # zuerst das Ende: steht der Anfang an derselben Note, kommt er danach
+            einsetzen(*start, keil(g["art"], platz, nr))
+            gesetzt["Crescendo" if g["art"] == "crescendo" else "Decrescendo"] += 1
+        break                                           # nur einmal (erste Stimme)
+    if gesetzt:
+        protokoll("Gabeln am Bild gelesen: " + ", ".join(f"{n}× {t}" for t, n in gesetzt.items()))
+    return wurzel
+
+
 def _einfuege_stelle(takt):
     """Stelle im Takt hinter Zeilenumbruch, linkem Taktstrich und Angaben (Schlüssel, Tonart, Taktart)."""
     i = 0
@@ -2286,6 +2489,7 @@ def als_musicxml(stimmen, titel="", leere_weg=True, bild=None):
         wurzel = takte_nummerieren(wurzel)
         wurzel = wiederholungen_nach_bild(wurzel)
         wurzel = texte_einsetzen(wurzel)
+        wurzel = gabeln_einsetzen(wurzel)
     wurzel = vorzeichen_setzen(wurzel)
     wurzel = notenkoepfe_setzen(wurzel)
     return ET.tostring(wurzel, encoding="unicode", xml_declaration=True)

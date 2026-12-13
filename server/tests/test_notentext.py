@@ -307,3 +307,98 @@ def test_sprungzeichen_und_sprungtexte_vom_bild():
     d = next(d for d in wurzel.iter("direction") if d.find("direction-type/words") is not None and "D.S." in d.find("direction-type/words").text)
     assert d.find("direction-type/words").get("halign") == "right"       # endet am Taktstrich, wie im Druck
     assert any("Segno" in z and "Coda-Kopf" in z for z in nl.ZUSTAND["protokoll"])
+
+
+def _viertel_takte(zeilen=2, je_zeile=4):
+    """Takte mit vier Viertelnoten an bekannter Stelle (imgpos), vier Takte je Zeile."""
+    takte, lagen = [], {}
+    for z in range(zeilen):
+        for i in range(je_zeile):
+            nr = z * je_zeile + i + 1
+            kopf = '<print new-system="yes"/>' if i == 0 and z else ""
+            noten = ""
+            for k, versatz in enumerate((60, 170, 280, 390)):
+                x, y = STRICHE[i] + versatz, ZEILEN[z] + 2 * AB
+                lagen[(nr, k + 1)] = x
+                noten += (f'<note><pitch><step>B</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice>'
+                          f'<type>quarter</type><!-- imgpos: {x}, {y} --></note>')
+            takte.append(f'<measure number="{nr}">{kopf}{noten}</measure>')
+    wurzel = ET.fromstring('<score-partwise><part-list><score-part id="P1"><part-name/></score-part></part-list><part id="P1">'
+                           + "".join(takte) + "</part></score-partwise>", parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+    return wurzel, lagen
+
+
+def test_gabeln_vom_bild_an_die_noten():
+    """Gabeln auf einer gezeichneten Seite: Anfang vor die Note, unter der die Gabel beginnt; Ende vor die
+    Note, an der sie aufhört, oder ans Taktende, wenn sie hinter der letzten Note aufhört. Bei „<>“ an
+    derselben Note steht das Ende der ersten Gabel vor dem Anfang der zweiten."""
+    pytest.importorskip("homr")
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    sys.path.insert(0, os.path.join(HIER, "..", "..", "tests"))
+    import test_bildpruefung as zeichnen
+    import bildpruefung as bp
+    import notenleser as nl
+    bild = np.full((2000, 2000), 255, np.uint8)
+    for y0 in ZEILEN[:2]:
+        for k in range(5):
+            cv2.line(bild, (80, y0 + k * AB), (1920, y0 + k * AB), 0, 2)
+        for x in STRICHE:
+            cv2.line(bild, (x, y0), (x, y0 + 4 * AB), 0, 2)
+    wurzel, lage = _viertel_takte()
+    unten, oben = ZEILEN[0] + 7 * AB, ZEILEN[1] - 3 * AB
+    zeichnen._gabel(bild, lage[(1, 1)] - 10, STRICHE[2] - 15, unten, crescendo=True)          # Takt 1 bis Ende Takt 2
+    zeichnen._gabel(bild, lage[(3, 2)] - 10, lage[(3, 4)] - 5, unten, crescendo=False)        # Takt 3, bis zur 4. Note
+    zeichnen._gabel(bild, lage[(6, 1)] - 10, lage[(6, 3)] - 8, oben, crescendo=True)          # „<>“ über Takt 6
+    zeichnen._gabel(bild, lage[(6, 3)] + 8, STRICHE[2] - 15, oben, crescendo=False)
+    nl.ZUSTAND.update(protokoll=[], seite=bp.Seite(bild), kopf={})
+    wurzel = nl.gabeln_einsetzen(wurzel)
+    folge = {}
+    for takt in wurzel.iter("measure"):
+        teile = []
+        for el in takt:
+            if el.tag == "note":
+                teile.append("N")
+            elif el.tag == "direction":
+                keil = el.find("direction-type/wedge")
+                teile.append({"crescendo": "<", "diminuendo": ">", "stop": "|"}[keil.get("type")] + el.get("placement")[0])
+        folge[int(takt.get("number"))] = " ".join(teile)
+    assert folge[1] == "<b N N N N"
+    assert folge[2] == "N N N N |b"
+    assert folge[3] == "N >b N N |b N"
+    assert folge[6] == "<a N N |a >a N N |a"
+    assert all(folge[nr] == "N N N N" for nr in (4, 5, 7, 8)), folge
+    assert any("Gabeln am Bild gelesen: 2× Crescendo, 2× Decrescendo" in z for z in nl.ZUSTAND["protokoll"]), nl.ZUSTAND["protokoll"]
+
+
+def test_notenlage_nach_den_koepfen_im_bild():
+    """homrs Lage einer Note (aus der Aufmerksamkeit des Decoders) kann mehrere Linienabstände danebenliegen.
+    Nachgeschärft wird sie an den Köpfen der Notenkopf-Maske auf der Tonhöhe der Note – in der Reihenfolge
+    der Noten, sodass gleich hohe Nachbarn ihre Köpfe behalten."""
+    pytest.importorskip("homr")
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    import bildpruefung as bp
+    import notenleser as nl
+    from homr.transformer.vocabulary import EncodedSymbol
+    bild = np.full((1200, 1000), 255, np.uint8)
+    y0 = 700
+    for k in range(5):
+        cv2.line(bild, (50, y0 + k * AB), (950, y0 + k * AB), 0, 2)
+    ton_y = {"E4": y0 + 4 * AB, "G4": y0 + 3 * AB, "B4": y0 + 2 * AB, "D5": y0 + AB}
+    wahr = [("E4", 200), ("G4", 300), ("G4", 400), ("B4", 500), ("D5", 600), ("G4", 700)]
+    homr_x = [205, 290, 520, 495, 610, 760]               # dritte Note 6, letzte 3 Linienabstände daneben
+    maske = np.zeros_like(bild)
+    for ton, x in wahr:
+        cv2.ellipse(bild, (x, ton_y[ton]), (12, 9), -20, 0, 360, 0, -1)
+        cv2.ellipse(maske, (x, ton_y[ton]), (12, 9), -20, 0, 360, 1, -1)
+    stimme = [EncodedSymbol("clef_G2")]
+    for (ton, _), x in zip(wahr, homr_x):
+        s = EncodedSymbol("note_4", ton, "_")
+        s.image_coordinates = (float(x), float(ton_y[ton] + 3))
+        stimme.append(s)
+    nl.ZUSTAND.update(protokoll=[], seite=bp.Seite(bild), kopf_maske=maske, zu_eingabe=lambda p: p)
+    [ergebnis] = nl.notenlage_schaerfen([stimme], None)
+    neu = [round(s.image_coordinates[0]) for s in ergebnis[1:]]
+    assert all(abs(n - x) <= 3 for n, (_, x) in zip(neu, wahr)), neu
+    assert any("2 Noten um mehr als einen Linienabstand" in z for z in nl.ZUSTAND["protokoll"]), nl.ZUSTAND["protokoll"]

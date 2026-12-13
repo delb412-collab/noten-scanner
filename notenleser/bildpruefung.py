@@ -549,6 +549,9 @@ def instrument_aus_text(text):
     return "b"                                           # Trompete, Flügelhorn, Klarinette …
 
 
+_DYNAMIK = re.compile(r"^[pmfrsz]+(?:[\s.]+[pmfrsz]+)*\.?$")
+
+
 def angaben_lesen(seite, texte=None):
     """Vortrags- und Tempoangaben über, unter und neben den Notenzeilen („Trio“, „dolce“, „D.C. al Fine“):
     Liste {system, x, x1, y0, y1, oben, neben, text, fett, sprung, abstand (zur Zeile, in Linienabständen)}.
@@ -573,6 +576,8 @@ def angaben_lesen(seite, texte=None):
         text = re.sub(r"^D\.?\s*([CS])\.?\s*a[l1I]\b\.?", lambda m_: f"D.{m_.group(1)}. al", text)   # „D.S.a1“
         sprung = sprung_art(text)
         if (_buchstaben(text) < 3 and not sprung) or t["sicher"] < 0.85 or not _ERLAUBT.match(text.replace("≈", "=")):
+            continue
+        if _DYNAMIK.match(text):                        # „f mf“, „sfz“: Dynamik liest homr selbst
             continue
         if text in (kopf.get("stimme"), ) or (kopf.get("titel") and kopf["titel"].lower() in text.lower() and t["y1"] < _oberkante(seite)):
             continue
@@ -987,6 +992,106 @@ def kreuzkopf_bei(seite, x, y, suche_x=0.9, suche_y=0.35):
             continue
         return dict(x=float(CX[i]), y=float(CY[i]), b=float(W[i]), h=float(H[i]))
     return None
+
+
+# ---------- Crescendo- und Decrescendo-Gabeln ----------
+
+def _gabel_aus_teil(teil, ab):
+    """Prüft einen zusammenhängenden Teil (bool-Feld) auf eine Gabel. Oberkante und Unterkante der Tinte werden
+    je Spalte als Geraden angepasst (zuerst im mittleren Stück, dann nach außen, solange beide Kanten auf ihrer
+    Geraden bleiben): So bleiben Buchstaben, die an einem Ende kleben (p < f), außen vor, und die an der Spitze
+    zusammengelaufenen Striche eines Fotos stören nicht. Gibt (c0, c1, art, mitte) oder einen Ablehnungsgrund."""
+    h, b = teil.shape
+    oben, unten = np.full(b, np.nan), np.full(b, np.nan)
+    laeufe, dickster = np.zeros(b, int), np.zeros(b)
+    for c in range(b):
+        spalte = teil[:, c]
+        if not spalte.any():
+            continue
+        d = np.diff(np.r_[0, spalte.astype(np.int8), 0])
+        anf, end = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
+        oben[c], unten[c] = anf[0], end[-1]
+        laeufe[c], dickster[c] = len(anf), (end - anf).max()
+    # Spalten, wie sie in einer Gabel vorkommen: zwei dünne Striche oder (an der Spitze) einer
+    passend = ((laeufe == 2) & (dickster <= 0.35 * ab)) | ((laeufe == 1) & (dickster <= 0.6 * ab))
+    bester, start = (0, 0), None
+    for c in range(b + 1):
+        if c < b and passend[c]:
+            start = c if start is None else start
+        elif start is not None:
+            if c - start > bester[1] - bester[0]:
+                bester = (start, c)
+            start = None
+    if bester[1] - bester[0] < 2.0 * ab:
+        return "zu kurz"
+    # Geraden im mittleren Stück anpassen, dann wachsen lassen
+    lang = bester[1] - bester[0]
+    k0, k1 = bester[0] + lang // 5, bester[1] - lang // 5
+    xs = np.arange(k0, k1)
+    go, gu = np.polyfit(xs, oben[k0:k1], 1), np.polyfit(xs, unten[k0:k1], 1)
+    grenze = max(2.0, 0.12 * ab)
+
+    def liegt(c):
+        return (passend[c] and abs(oben[c] - np.polyval(go, c)) <= grenze
+                and abs(unten[c] - np.polyval(gu, c)) <= grenze)
+
+    def wachsen(c, schritt, ende):
+        fehl, letzte = 0, c
+        while c != ende and fehl <= 2:
+            if liegt(c):
+                letzte, fehl = c, 0
+            else:
+                fehl += 1
+            c += schritt
+        return letzte
+    c0, c1 = wachsen(k0, -1, bester[0] - 1), wachsen(k1 - 1, 1, bester[1]) + 1
+    if c1 - c0 < 2.0 * ab:
+        return "zu kurz nach Anpassung"
+    xs = np.arange(c0, c1)
+    drin = np.array([liegt(c) for c in xs])
+    if drin.mean() < 0.85:
+        return "Kanten nicht gerade"
+    go, gu = np.polyfit(xs[drin], oben[c0:c1][drin], 1), np.polyfit(xs[drin], unten[c0:c1][drin], 1)
+    weite_a, weite_b = np.polyval(gu, c0) - np.polyval(go, c0), np.polyval(gu, c1 - 1) - np.polyval(go, c1 - 1)
+    offen, spitze = max(weite_a, weite_b), min(weite_a, weite_b)
+    if not (0.45 * ab <= offen <= 1.9 * ab) or spitze > 0.5 * ab or offen - spitze < 0.35 * ab:
+        return f"Öffnung passt nicht ({offen / ab:.2f}/{spitze / ab:.2f})"
+    if abs(go[0] + gu[0]) / 2 > 0.08:
+        return "schief"
+    aufgehend = weite_b > weite_a
+    haelfte = laeufe[(c0 + c1) // 2:c1] if aufgehend else laeufe[c0:(c0 + c1) // 2]
+    if (haelfte == 2).mean() < 0.75:                    # zum offenen Ende hin zwei getrennte Striche
+        return "offenes Ende nicht zweistrichig"
+    mitte = float(np.mean((oben[c0:c1] + unten[c0:c1]) / 2))
+    return c0, c1, "crescendo" if aufgehend else "diminuendo", mitte
+
+
+def _gabel_teile(seite):
+    """Zusammenhängende Teile ohne Notenlinien und ohne lange senkrechte Striche (Hälse, Taktstriche)."""
+    ab = seite.ab
+    m = seite.ohne
+    hals = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((max(3, int(1.6 * ab)), 1), np.uint8))
+    m2 = (m & (1 - hals)).astype(np.uint8)
+    return cv2.connectedComponentsWithStats(m2, connectivity=8)
+
+
+def gabeln_suchen(seite):
+    """Gabeln (< Crescendo, > Decrescendo): zwei dünne gerade Striche, die an einer Spitze zusammenlaufen
+    und sich zum anderen Ende hin öffnen. Liste {art: "crescendo"|"diminuendo", x0, x1, y, system}."""
+    ab = seite.ab
+    n, marken, stats, _ = _gabel_teile(seite)
+    funde = []
+    for i in range(1, n):
+        x, y, b, h, flaeche = stats[i]
+        if not (2.0 * ab <= b and 0.35 * ab <= h <= 2.6 * ab and b >= 1.8 * h and flaeche <= 0.5 * b * h):
+            continue
+        ergebnis = _gabel_aus_teil(marken[y:y + h, x:x + b] == i, ab)
+        if isinstance(ergebnis, str):
+            continue
+        c0, c1, art, mitte = ergebnis
+        cx, cy = x + (c0 + c1) / 2, y + mitte
+        funde.append(dict(art=art, x0=float(x + c0), x1=float(x + c1), y=cy, system=seite.system_bei(cx, cy)))
+    return funde
 
 
 def taktstriche(seite, k, mit_anteil=False):

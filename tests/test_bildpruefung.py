@@ -405,3 +405,52 @@ def test_kreuzkoepfe_und_andere_koepfe():
         assert fund and abs(fund["x"] - x) <= 0.25 * AB and abs(fund["y"] - y) <= 0.25 * AB, (x, y, fund)
     for x, y in andere:
         assert bp.kreuzkopf_bei(seite, x, y) is None, (x, y)
+
+
+def _gabel(bild, x0, x1, y, oeffnung=1.0 * AB, crescendo=True, dicke=2):
+    """Gabel: Spitze links (Crescendo) bzw. rechts (Decrescendo), offenes Ende mit oeffnung."""
+    spitze, offen = (x0, x1) if crescendo else (x1, x0)
+    cv2.line(bild, (spitze, y), (offen, int(y - oeffnung / 2)), 0, dicke)
+    cv2.line(bild, (spitze, y), (offen, int(y + oeffnung / 2)), 0, dicke)
+
+
+def test_gabeln_gefunden():
+    bild = _seite()
+    unter = [(SYSTEME[0], 120, 380, True, 1.0 * AB), (SYSTEME[0], 760, 1300, False, 1.2 * AB),
+             (SYSTEME[1], 420, 600, True, 0.8 * AB), (SYSTEME[2], 1100, 1880, True, 1.5 * AB)]
+    for y0, x0, x1, cresc, oeffnung in unter:
+        _gabel(bild, x0, x1, y0 + 4 * AB + 3 * AB, oeffnung, cresc)
+    _gabel(bild, 1400, 1650, SYSTEME[1] - 3 * AB, 1.0 * AB, False, dicke=3)          # über der Zeile, kräftig
+    # „p“ klebt am offenen Ende einer Decrescendo-Gabel, „f“ hinter einer Crescendo-Gabel
+    cv2.putText(bild, "p", (740, SYSTEME[0] + 7 * AB + 6), cv2.FONT_HERSHEY_TRIPLEX, 1.1, 0, 2)
+    cv2.putText(bild, "f", (1885, SYSTEME[2] + 7 * AB + 8), cv2.FONT_HERSHEY_TRIPLEX, 1.1, 0, 2)
+    funde = sorted(bp.gabeln_suchen(bp.Seite(bild)), key=lambda g: (g["y"], g["x0"]))
+    erwartet = sorted([(y0 + 7 * AB, x0, x1, "crescendo" if c else "diminuendo") for y0, x0, x1, c, _ in unter]
+                      + [(SYSTEME[1] - 3 * AB, 1400, 1650, "diminuendo")])
+    assert len(funde) == len(erwartet), funde
+    for f, (y, x0, x1, art) in zip(funde, erwartet):
+        assert f["art"] == art and abs(f["y"] - y) < AB, (f, art, y)
+        assert abs(f["x0"] - x0) < 1.0 * AB and abs(f["x1"] - x1) < 1.0 * AB, (f, x0, x1)
+    systeme = [f["system"] for f in funde]
+    assert len(set(systeme)) == 3
+
+
+def test_keine_falschen_gabeln():
+    bild = _seite()
+    y0 = SYSTEME[0]
+    # Bindebögen (gekrümmt), Akzente (zu klein), Volta-Linie (keine Öffnung), Balken (dick), Tenuto, Wellenlinie
+    cv2.ellipse(bild, (600, y0 + 6 * AB), (220, 22), 0, 0, 180, 0, 2)
+    cv2.ellipse(bild, (1300, y0 - 2 * AB), (300, 30), 0, 180, 360, 0, 3)
+    for x in (200, 900, 1500):
+        cv2.line(bild, (x, y0 + 6 * AB), (x + 18, y0 + 6 * AB + 6), 0, 2)
+        cv2.line(bild, (x + 18, y0 + 6 * AB + 6), (x, y0 + 6 * AB + 12), 0, 2)
+    cv2.line(bild, (420, SYSTEME[1] - 3 * AB), (1000, SYSTEME[1] - 3 * AB), 0, 2)
+    cv2.line(bild, (420, SYSTEME[1] - 3 * AB), (420, SYSTEME[1] - 1 * AB), 0, 2)
+    cv2.line(bild, (1100, SYSTEME[1] + 6 * AB), (1300, SYSTEME[1] + 5 * AB), 0, 9)     # Balken
+    xs = np.arange(300, 900)
+    welle = (SYSTEME[2] + 6 * AB + 6 * np.sin(xs / 9)).astype(np.int32)
+    cv2.polylines(bild, [np.stack([xs, welle], 1)], False, 0, 2)
+    # zwei Striche, die auseinanderlaufen, aber nicht zusammentreffen (Wiederholungsklammern o. Ä.)
+    cv2.line(bild, (1200, SYSTEME[2] + 6 * AB), (1600, SYSTEME[2] + 6 * AB - 25), 0, 2)
+    cv2.line(bild, (1200, SYSTEME[2] + 6 * AB + 2 * AB), (1600, SYSTEME[2] + 6 * AB + 2 * AB + 25), 0, 2)
+    assert bp.gabeln_suchen(bp.Seite(bild)) == []
