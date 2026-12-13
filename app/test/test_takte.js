@@ -60,7 +60,7 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     const pauseDauer = spiel[spiel.length - 1].t - spiel[spiel.length - 2].t;
     pruefen(Math.abs(pauseDauer - 4 * 2.4) < 0.2, `nach der 2. Volte drei Takte Pause vor dem Schlusstakt (${pauseDauer.toFixed(1)} s Abstand)`);
     const zweiter = spiel[5];
-    pruefen(/-rend\d+$/.test(zweiter.id), "zweiter Durchgang hat eigene Kennungen (" + zweiter.id.replace(/^.*(-rend\d+)$/, "…$1") + ")");
+    pruefen(zweiter.id === spiel[0].id && !!(await s.$("#" + zweiter.id)), "zweiter Durchgang trägt die Kennungen der Noten im Notenbild");
 
     // Beim Abspielen Takt 2 antippen: Wiedergabe springt dorthin; danach kommt Takt 1 zum zweiten Mal
     // und wird wieder markiert (die Noten des zweiten Durchgangs gibt es im Notenbild nur einmal)

@@ -209,13 +209,13 @@ const Partitur = (() => {
         quelle: { art: "scan", auftrag },
       });
       P.geaendert = true;
-      await merken();
-      if (!eigener && v.titel) {
+      if (!eigener && v.titel) {                      // gleich zeigen, nicht erst nach dem Speichern auf dem Gerät
         $("#pdf-name").value = v.titel;
         $("#pdf-name").dispatchEvent(new Event("change"));
       }
       const gelesen = [!eigener && v.titel ? `„${v.titel}“` : "", v.stimme || ""].filter(Boolean).join(" – ");
       if (gelesen) melden(`Vom Blatt gelesen: ${gelesen}. Ändern kannst du das beim Speichern.`);
+      await merken();
     } catch (fehler) {
       fortschritt("", false);
       $("#partitur-noten").innerHTML = `<p class="hinweis fehler">${textSicher(fehler.message)}</p>`;
@@ -238,6 +238,7 @@ const Partitur = (() => {
     P.doc = NotenXML.laden(musicxml);
     NotenXML.balkenSetzen(P.doc);
     NotenXML.vorzeichenSetzen(P.doc);
+    NotenXML.spruengeAuszeichnen(P.doc);             // „D.C. al Fine“ als Text ohne Abspiel-Angabe (ältere Stücke)
     bilderVergessen();
     P.takte = new Map((takte || []).map((t) => [t.nr, t]));
     P.bestaetigt = new Set(bestaetigt || []);
@@ -299,11 +300,13 @@ const Partitur = (() => {
       pageWidth: Math.round(breite * 100 / P.zoom), pageHeight: 60000, scale: P.zoom, adjustPageHeight: true,
       breaks: "auto", footer: "none", header: "auto", svgViewBox: true, transpose: u.text,
       pageMarginLeft: 20, pageMarginRight: 20, pageMarginTop: 20, pageMarginBottom: 20,
+      expandNever: true,                               // die Abspielfolge bestimmt NotenXML.ablauf
     });
     vrv.loadData(anzeigeText());
     let svg = "";
     for (let i = 1; i <= vrv.getPageCount(); i++) svg += vrv.renderToSVG(i);
     feld.innerHTML = svg;
+    ablaufZeigen();
     idZuTakt = new Map();
     for (const g of feld.querySelectorAll("g.measure")) {
       const n = Number(vrv.getElementAttr(g.id).n);
@@ -315,6 +318,20 @@ const Partitur = (() => {
     $("#partitur-transposition").textContent = (u.text || anders)
       ? "Angezeigt für: " + Instrumente.finden(P.anzeige.nach || P.meta.instrument).kurz + (u.text && !anders ? " (Oktave verschoben)" : "")
       : "";
+  }
+
+  /** Unter den Noten steht, in welcher Reihenfolge gespielt wird – sobald es Wiederholungen oder
+   *  Sprünge gibt. So sieht man, ob die Zeichen richtig verstanden wurden. */
+  function ablaufZeigen() {
+    const feld = $("#partitur-ablauf");
+    let text = "";
+    try {
+      const bloecke = NotenXML.spielBloecke(P.doc);
+      const folge = NotenXML.ablauf(P.doc, bloecke);
+      if (folge.some((b, i) => b !== i) || folge.length !== bloecke.length) text = NotenXML.ablaufText(P.doc);
+    } catch (_) { text = ""; }
+    feld.textContent = text ? "Abspielfolge (Takte): " + (text.length > 260 ? text.slice(0, 260) + " …" : text) : "";
+    feld.classList.toggle("versteckt", !text);
   }
 
   function markieren() {
@@ -594,6 +611,9 @@ const Partitur = (() => {
     merken();
   }
 
+  const SPRUNG_BEDEUTUNG = { segno: "Ziel für D.S.", coda: "hier beginnt die Coda", zurCoda: "von hier zur Coda (nach D.S./D.C.)",
+                             fine: "Schluss (nach D.C./D.S.)", dacapo: "zurück an den Anfang", dalsegno: "zurück zum Segno" };
+
   function textListeZeichnen() {
     const liste = $("#text-liste");
     const texte = NotenXML.texte(P.doc, editorTakt);
@@ -603,6 +623,11 @@ const Partitur = (() => {
       const wort = document.createElement("span");
       wort.textContent = t.text;
       if (t.zeichen) wort.className = "rahmen";
+      if (SPRUNG_BEDEUTUNG[t.sprung]) {
+        const klein = document.createElement("small");
+        klein.textContent = SPRUNG_BEDEUTUNG[t.sprung];
+        wort.appendChild(klein);
+      }
       const weg = document.createElement("button");
       weg.type = "button";
       weg.className = "knopf";
@@ -641,6 +666,15 @@ const Partitur = (() => {
     $("#takt-texte").addEventListener("click", texteOeffnen);
     $("#dialog-text").addEventListener("close", texteSchliessen);
     enterSchliesst($("#dialog-text"), "ok");
+    for (const k of document.querySelectorAll("#text-spruenge button")) {
+      k.addEventListener("click", () => {
+        if (editorTakt === null) return;
+        textAendern(() => (k.dataset.zeichen ? NotenXML.zeichenEinfuegen(P.doc, editorTakt, k.dataset.zeichen)
+          : NotenXML.textEinfuegen(P.doc, editorTakt, k.dataset.text, null)));
+        textListeZeichnen();
+        melden(`„${k.textContent.trim()}“ gesetzt`);
+      });
+    }
     $("#takt-einfuegen").addEventListener("click", () =>
       taktUmbauen(() => NotenXML.taktEinfuegenNach(P.doc, editorTakt), "Leerer Takt eingefügt – jetzt die Noten eintragen"));
     $("#takt-entfernen").addEventListener("click", () =>
@@ -737,43 +771,55 @@ const Partitur = (() => {
     abspielenAb(noten, ab, knopf);
   }
 
-  /** Verovio spielt Wiederholungen aus; die Noten des zweiten Durchgangs heißen dann „…-rend2“.
-   *  Im Notenbild gibt es sie nur einmal – dies ist die Kennung dort. */
-  function basisId(id) {
-    return String(id).replace(/-rend\d+$/, "");
-  }
-
-  /** Noten fürs Abspielen aus dem gesetzten Notenbild: [{id, zeit, dauer, midi}] (Sekunden). */
+  /** Noten in Abspielreihenfolge. Verovio liefert die Zeiten für das Stück, wie es dasteht (jeder Takt
+   *  einmal). Die Reihenfolge mit Wiederholungen, Volten und Sprüngen (D.C., D.S., Fine, Coda)
+   *  bestimmt NotenXML.ablauf – jede Note behält dabei ihre Kennung aus dem Notenbild. */
   function notenZumAbspielen() {
     const zeitmap = vrv.renderToTimemap({ includeMeasures: true });
     const ereignisse = typeof zeitmap === "string" ? JSON.parse(zeitmap) : zeitmap;
     const faktor = 120 / tempo;                     // Verovio rechnet ohne Tempoangabe mit ♩ = 120
     const verschiebung = Instrumente.klingend(P.anzeige.nach || P.meta.instrument);
-    const noten = [];
-    const takteZeit = [];                           // Taktanfänge (ms bei ♩ = 120)
+    // Blöcke in der Reihenfolge des Notenbilds (eine Mehrtaktpause ist ein Block), Zeiten in ms bei ♩ = 120
+    const linear = [];
+    let schluss = 0;
     for (const e of ereignisse) {
-      if (e.measureOn) takteZeit.push({ id: e.measureOn, t: e.tstamp });
+      schluss = Math.max(schluss, e.tstamp);
+      if (e.measureOn) linear.push({ id: e.measureOn, t: e.tstamp, noten: [] });
+      if (!linear.length) continue;
       for (const id of e.on || []) {
         const w = vrv.getMIDIValuesForElement(id);
         if (!w || w.pitch === undefined) continue;
-        noten.push({ id, roh: w.time, rohDauer: w.duration, midi: w.pitch + verschiebung });
+        linear[linear.length - 1].noten.push({ id, roh: w.time, rohDauer: w.duration, midi: w.pitch + verschiebung });
+        schluss = Math.max(schluss, w.time + w.duration);
       }
     }
+    linear.forEach((b, i) => {
+      const vorher = i ? linear[i - 1].ende - linear[i - 1].t : 0;      // Schlusstakt nur mit Pausen: so lang wie der davor
+      b.ende = i + 1 < linear.length ? linear[i + 1].t : Math.max(schluss, b.t + vorher);
+    });
     // Faulenzer: Verovio spielt Wiederholungstakte nicht – die Noten des Vortakts dort einsetzen
-    takteZeit.forEach((tk, i) => { tk.ende = i + 1 < takteZeit.length ? takteZeit[i + 1].t : Infinity; });
-    for (let i = 1; i < takteZeit.length; i++) {
-      const g = document.getElementById(basisId(takteZeit[i].id));
+    for (let i = 1; i < linear.length; i++) {
+      const g = document.getElementById(linear[i].id);
       const zeichen = g && g.querySelector(".mRpt");
       if (!zeichen) continue;
-      const vor = takteZeit[i - 1], versatz = takteZeit[i].t - vor.t;
-      const kopien = noten.filter((x) => x.roh >= vor.t && x.roh < vor.ende)
-        .map((x) => ({ ...x, roh: x.roh + versatz, id: zeichen.id || x.id }));
-      noten.push(...kopien);
+      const vor = linear[i - 1];
+      linear[i].noten = vor.noten.map((x) => ({ ...x, roh: x.roh - vor.t + linear[i].t, id: zeichen.id || x.id }));
     }
-    for (const x of noten) {
-      x.zeit = (x.roh / 1000) * faktor;
-      x.dauer = Math.max(0.05, (x.rohDauer / 1000) * faktor);
-      Object.assign(x, spielweise(x.id));
+    const bloecke = NotenXML.spielBloecke(P.doc);
+    const folge = bloecke.length === linear.length ? NotenXML.ablauf(P.doc, bloecke) : linear.map((_, i) => i);
+    const noten = [];
+    const takteZeit = [];                           // Blockanfänge in Abspielreihenfolge (ms bei ♩ = 120)
+    const weisen = new Map();
+    let versatz = 0;
+    for (const i of folge) {
+      const b = linear[i];
+      takteZeit.push({ id: b.id, t: versatz });
+      for (const x of b.noten) {
+        if (!weisen.has(x.id)) weisen.set(x.id, spielweise(x.id));
+        const roh = x.roh - b.t + versatz;
+        noten.push({ ...x, roh, zeit: (roh / 1000) * faktor, dauer: Math.max(0.05, (x.rohDauer / 1000) * faktor), ...weisen.get(x.id) });
+      }
+      versatz += b.ende - b.t;
     }
     noten.sort((a, b) => a.zeit - b.zeit);
     return { noten, takteZeit, faktor };
@@ -783,7 +829,7 @@ const Partitur = (() => {
   const SPIELWEISE = { stacc: { kurz: 0.5 }, stacciss: { kurz: 0.3 }, spicc: { kurz: 0.3 },
                        acc: { lautstaerke: 0.3 }, marc: { lautstaerke: 0.34 } };
   function spielweise(id) {
-    const el = document.getElementById(basisId(id));
+    const el = document.getElementById(id);
     if (!el) return {};
     const akkord = el.closest("g.chord");
     const artics = Array.from(el.querySelectorAll("g.artic"));
@@ -803,7 +849,7 @@ const Partitur = (() => {
     await spieler.spielen(noten, {
       ab,
       beiNote: (id, an) => {
-        const el = document.getElementById(basisId(id));
+        const el = document.getElementById(id);
         if (!el) return;
         el.classList.toggle("spielt", an);
         if (an) {

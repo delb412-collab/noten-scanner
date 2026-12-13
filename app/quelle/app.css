@@ -108,7 +108,7 @@ rect.takt-hinterlegung.korrigiert { fill: #8ecae6; fill-opacity: 0.28; }
 .farbe.unsicher { background: rgba(255,183,3,0.6); }
 .farbe.korrigiert { background: rgba(142,202,230,0.7); }
 .partitur-tipp { margin-top: 10px; }
-#partitur.laedt .noten, #partitur.laedt .partitur-tipp, #partitur.laedt #partitur-transposition { display: none; }
+#partitur.laedt .noten, #partitur.laedt .partitur-tipp, #partitur.laedt #partitur-transposition, #partitur.laedt #partitur-ablauf { display: none; }
 .pruefleiste { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #fff3cd;
   border-radius: 12px; padding: 8px 12px; margin-bottom: 10px; font-weight: 600; color: #7a5200; }
 .werkzeuge { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; display: grid; grid-template-columns: repeat(4, 1fr);
@@ -162,6 +162,13 @@ dialog.blatt { position: fixed; inset: auto 0 0 0; margin: 0; width: 100%; max-w
 .textliste li > span { overflow-wrap: anywhere; }
 .textliste .rahmen { border: 2px solid var(--text); border-radius: 3px; padding: 0 8px; font-weight: 700; }
 .textliste .knopf { flex: none; min-height: 44px; padding: 6px 14px; }
+.textliste small { display: block; color: var(--grau); font-size: 13px; }
+.spruenge { margin-top: 14px; border: 0; border-top: 1px solid #e1e5ea; padding: 10px 0 0; }
+.spruenge legend { font-size: 14px; color: var(--grau); padding: 0 6px 0 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.chips button { min-height: 40px; padding: 4px 12px; border-radius: 20px; border: 1px solid #cdd5df; background: #fff;
+  font: inherit; font-size: 15px; color: var(--blau); }
+#partitur-ablauf { margin-top: 8px; overflow-wrap: anywhere; }
 .takt-fuss .knopf { padding-inline: 8px; font-size: 15px; white-space: nowrap; }
 
 /* ---------- Bibliothek ---------- */

@@ -662,11 +662,171 @@ const NotenXML = (() => {
     return kopie;
   }
 
+  /* ---------- Abspielfolge: Wiederholungen, Volten, Sprünge ---------- */
+
+  // Zusätze im Text eines Sprungs („D.S. al Coda mit Wiederholung“)
+  const MIT_WIEDERHOLUNG = /mit\s*W(ie)?d(er)?h|\bm\.\s*W|con\s+rep|\bc\.\s*rep|with\s+rep/i;
+  const AL_FINE = /\bfine\b/i;
+  const AL_CODA = /coda|kopf|[⊕𝄌]/i;
+
+  /** Das Stück in Blöcken, wie der Notensatz sie zeigt (eine Mehrtaktpause ist ein Block), mit allem,
+   *  was die Abspielfolge bestimmt: Wiederholungszeichen, Volten und die Sprungangaben (<sound>).
+   *  Ziele (Segno, Coda) gelten am Anfang des Blocks, Absprünge (Fine, zur Coda, D.C., D.S.) am Ende. */
+  function spielBloecke(doc) {
+    const alle = takte(doc);
+    const aus = [];
+    for (let k = 0; k < alle.length; k++) {
+      const mr = alle[k].querySelector("attributes > measure-style > multiple-rest");
+      const n = mr ? Math.max(1, Math.min(Number(mr.textContent) || 1, alle.length - k)) : 1;
+      const teile = alle.slice(k, k + n);
+      const l = strich(teile[0], "left"), r = strich(teile[n - 1], "right");
+      const wdh = (b, richtung) => (b ? kinder(b, "repeat").find((x) => x.getAttribute("direction") === richtung) : null) || null;
+      const volte = (b, arten) => (b ? kinder(b, "ending").find((e) => arten.includes(e.getAttribute("type"))) : null) || null;
+      const zurueck = wdh(r, "backward"), anfang = volte(l, ["start"]);
+      const block = {
+        start: k, ende: k + n - 1, nr: Number(teile[0].getAttribute("number")), bis: Number(teile[n - 1].getAttribute("number")),
+        wdhAnfang: !!wdh(l, "forward"),
+        wdhEnde: zurueck ? { mal: Math.max(2, Number(zurueck.getAttribute("times")) || 2) } : null,
+        volteAnfang: anfang ? (anfang.getAttribute("number") || "").split(/[^0-9]+/).filter(Boolean).map(Number) : null,
+        volteEnde: !!volte(r, ["stop", "discontinue"]),
+        segno: null, coda: null, fine: false, zurCoda: null, sprung: null,
+      };
+      // „mit Wiederholung“ steht oft als eigene Zeile unter dem Sprung: alle Texte des Blocks zählen
+      const woerter = teile.map((m) => Array.from(m.querySelectorAll("direction-type > words")).map((w) => w.textContent).join(" ")).join(" ");
+      for (const m of teile) {
+        for (const s of Array.from(m.querySelectorAll("sound"))) {
+          const text = s.parentNode && s.parentNode.tagName === "direction" ? s.parentNode.textContent : "";
+          if (s.hasAttribute("segno")) block.segno = s.getAttribute("segno") || "segno";
+          if (s.hasAttribute("coda")) block.coda = s.getAttribute("coda") || "coda";
+          if (s.getAttribute("fine")) block.fine = true;
+          if (s.hasAttribute("tocoda")) block.zurCoda = s.getAttribute("tocoda") || "coda";
+          const dc = s.getAttribute("dacapo") === "yes", ds = s.hasAttribute("dalsegno");
+          if (dc || ds) {
+            const vorher = block.sprung || {};             // zwei Angaben am selben Takt: Zusätze gelten zusammen
+            block.sprung = { art: dc ? "dacapo" : "dalsegno", ziel: ds ? s.getAttribute("dalsegno") || "segno" : "",
+                             mitWdh: MIT_WIEDERHOLUNG.test(woerter), alFine: AL_FINE.test(text) || !!vorher.alFine,
+                             alCoda: AL_CODA.test(text) || !!vorher.alCoda };
+          }
+        }
+      }
+      aus.push(block);
+      k += n - 1;
+    }
+    return aus;
+  }
+
+  /** Reihenfolge, in der die Blöcke gespielt werden (Indizes in spielBloecke). Regeln:
+   *  - Wiederholung zurück zum letzten Wiederholungsanfang; fehlt er, hinter die vorige Wiederholung
+   *    (samt ihren Volten) bzw. an den Anfang. Volten nach der Nummer des Durchgangs.
+   *  - D.C./D.S. gelten einmal. Danach wird ohne Wiederholungen gespielt (gleich die letzte Volte),
+   *    außer der Text sagt „mit Wiederholung“. „Fine“ und „zur Coda“ gelten erst nach einem Sprung.
+   *  - Steht der Sprung nicht am Ende (Trio folgt), geht es nach dem „Fine“ dort weiter. */
+  function ablauf(doc, bloeckeFertig) {
+    const B = bloeckeFertig || spielBloecke(doc);
+    const folge = [];
+    const gesprungen = new Map();                  // Wiederholungsende -> wie oft schon zurückgesprungen
+    const erledigt = new Set();                    // Sprünge, die schon ausgeführt sind
+    let nachSprung = false, mitWdh = false, fineGilt = false, codaGilt = false, sprungBei = -1;
+    // erster Block hinter der Volte, die bei i beginnt
+    const hinterVolte = (i) => {
+      for (let j = i; j < B.length; j++) {
+        if (B[j].volteEnde || B[j].wdhEnde) return j + 1;
+        if (j > i && (B[j].volteAnfang || B[j].wdhAnfang)) return j;
+      }
+      return i + 1;
+    };
+    const letzteVolte = (i) => { const j = hinterVolte(i); return !(B[j] && B[j].volteAnfang); };
+    const wdhZiel = (i) => {
+      let vorige = -1;
+      for (let j = i - 1; j >= 0; j--) if (B[j].wdhEnde) { vorige = j; break; }
+      for (let j = i; j > vorige; j--) if (B[j].wdhAnfang) return j;
+      let ziel = vorige + 1;                       // kein Anfang gesetzt: hinter der vorigen Wiederholung …
+      while (ziel < i && B[ziel].volteAnfang) ziel = Math.min(i, hinterVolte(ziel));   // … und ihren Volten
+      return ziel;
+    };
+    // Soll die Volte gespielt werden, die bei Block i beginnt? Sie gehört zum nächsten Wiederholungsende
+    // ab hier – oder, liegt sie dahinter (2. Volte), zum letzten davor.
+    const volteDran = (i) => {
+      let ende = -1, dahinter = false;
+      for (let j = i; j < B.length; j++) {
+        if (B[j].wdhEnde) { ende = j; break; }
+        if (B[j].volteEnde || (j > i && (B[j].volteAnfang || B[j].wdhAnfang))) break;
+      }
+      if (ende < 0) {
+        dahinter = true;
+        for (let j = i - 1; j >= 0; j--) if (B[j].wdhEnde) { ende = j; break; }
+      }
+      if (ende < 0) return true;                   // Volte ohne Wiederholung: einfach spielen
+      if (nachSprung && !mitWdh) return dahinter && letzteVolte(i);     // ohne Wiederholung: nur die letzte
+      const d = (gesprungen.get(ende) || 0) + 1;
+      return B[i].volteAnfang.includes(d) || (letzteVolte(i) && d > Math.max(0, ...B[i].volteAnfang));
+    };
+    let i = 0;
+    for (let schritte = 0; i < B.length && schritte < B.length * 12 + 50; schritte++) {
+      const b = B[i];
+      if (b.volteAnfang && !volteDran(i)) { i = hinterVolte(i); continue; }
+      folge.push(i);
+      if (b.wdhEnde && (!nachSprung || mitWdh)) {
+        const n = gesprungen.get(i) || 0;
+        if (n < b.wdhEnde.mal - 1) { gesprungen.set(i, n + 1); i = wdhZiel(i); continue; }
+      }
+      if (b.fine && fineGilt) {
+        // Trio hinter dem Sprung, das noch nicht dran war: dort geht es weiter
+        const rest = sprungBei + 1;
+        if (rest > i && rest < B.length && !folge.includes(rest)) {
+          i = rest; nachSprung = false; fineGilt = false; codaGilt = false; gesprungen.clear();
+          continue;
+        }
+        break;
+      }
+      if (b.zurCoda && codaGilt) {
+        let ziel = B.findIndex((x, j) => j > i && x.coda === b.zurCoda);
+        if (ziel < 0) ziel = B.findIndex((x, j) => j > i && x.coda);
+        if (ziel >= 0) { i = ziel; codaGilt = false; fineGilt = false; nachSprung = false; gesprungen.clear(); continue; }
+      }
+      if (b.sprung && !erledigt.has(i)) {
+        let ziel = 0;
+        if (b.sprung.art === "dalsegno") {
+          ziel = -1;
+          for (let j = i; j >= 0; j--) if (B[j].segno === b.sprung.ziel) { ziel = j; break; }
+          if (ziel < 0) for (let j = i; j >= 0; j--) if (B[j].segno) { ziel = j; break; }
+        }
+        erledigt.add(i);
+        if (ziel >= 0) {
+          nachSprung = true; mitWdh = b.sprung.mitWdh; sprungBei = i; gesprungen.clear();
+          const beides = b.sprung.alFine === b.sprung.alCoda;        // nichts oder beides genannt
+          fineGilt = beides || b.sprung.alFine;
+          codaGilt = beides || b.sprung.alCoda;
+          i = ziel;
+          continue;
+        }
+      }
+      i++;
+    }
+    return folge;
+  }
+
+  /** Die Abspielfolge in Taktnummern zum Nachlesen: „1–8 · 1–10 · 11–18 · 1–10 · 19–40“. */
+  function ablaufText(doc) {
+    const B = spielBloecke(doc);
+    const teile = [];
+    let von = null, vorher = null;
+    const zu = () => { if (von !== null) teile.push(B[von].nr === B[vorher].bis ? String(B[von].nr) : `${B[von].nr}–${B[vorher].bis}`); };
+    for (const i of ablauf(doc, B)) {
+      if (vorher !== null && i === vorher + 1) { vorher = i; continue; }
+      zu();
+      von = vorher = i;
+    }
+    zu();
+    return teile.join(" · ");
+  }
+
   /* ---------- Textangaben und Studierzeichen ---------- */
 
-  /** Textangaben („Trio“, „rit.“, „D.C. al Fine“) und Studierzeichen (eingerahmt) eines Takts – bei einer
-   *  Mehrtaktpause des ganzen Blocks. Lautstärke-Zeichen gehören nicht dazu.
-   *  Rückgabe: [{ el, text, zeichen }] (el = das <direction>-Element). */
+  /** Textangaben („Trio“, „rit.“, „D.C. al Fine“), Studierzeichen (eingerahmt) und Sprungzeichen (Segno,
+   *  Coda) eines Takts – bei einer Mehrtaktpause des ganzen Blocks. Lautstärke-Zeichen gehören nicht dazu.
+   *  Rückgabe: [{ el, text, zeichen, sprung }] (el = das <direction>-Element; sprung = was die Angabe
+   *  fürs Abspielen bedeutet: "", "segno", "coda", "zurCoda", "fine", "dacapo", "dalsegno"). */
   function texte(doc, nr) {
     const block = taktBlock(doc, nr);
     if (!block) return [];
@@ -674,11 +834,87 @@ const NotenXML = (() => {
     for (const m of takte(doc).slice(block.start, block.ende + 1)) {
       for (const d of kinder(m, "direction")) {
         const typ = kind(d, "direction-type");
-        const el = typ && (kind(typ, "rehearsal") || kind(typ, "words"));
-        if (el && el.textContent.trim()) aus.push({ el: d, text: el.textContent.trim(), zeichen: el.tagName === "rehearsal" });
+        if (!typ) continue;
+        const klang = kind(d, "sound");
+        const sprung = !klang ? "" : klang.hasAttribute("segno") ? "segno" : klang.hasAttribute("tocoda") ? "zurCoda"
+          : klang.hasAttribute("coda") ? "coda" : klang.getAttribute("fine") ? "fine"
+          : klang.getAttribute("dacapo") === "yes" ? "dacapo" : klang.hasAttribute("dalsegno") ? "dalsegno" : "";
+        if (kind(typ, "segno")) { aus.push({ el: d, text: "Segno", zeichen: false, sprung: "segno" }); continue; }
+        if (kind(typ, "coda")) { aus.push({ el: d, text: sprung === "zurCoda" ? "⊕ zur Coda" : "⊕ Coda", zeichen: false, sprung: sprung || "coda" }); continue; }
+        const el = kind(typ, "rehearsal") || kind(typ, "words");
+        if (el && el.textContent.trim()) aus.push({ el: d, text: el.textContent.trim(), zeichen: el.tagName === "rehearsal", sprung });
       }
     }
     return aus;
+  }
+
+  /** Was ein Text fürs Abspielen bedeutet: "fine", "dacapo" (D.C.), "dalsegno" (D.S.), "zurCoda",
+   *  "coda" – oder "" für gewöhnlichen Text. Eine Bemerkung in Klammern („(bei Gesang 2 x D.S.)“)
+   *  ist kein Sprung. (Dieselbe Regel steht im Notenleser: bildpruefung.py, sprung_art.) */
+  function sprungArt(text) {
+    const t = String(text || "").trim().toLowerCase();
+    if (!t || /^\(.*\)$/.test(t)) return "";
+    if (/(^|[^a-zäöü])d\.?\s?c\.?(?![a-zäöü])|da\s*capo/.test(t)) return "dacapo";
+    if (/(^|[^a-zäöü])d\.?\s?s\.?(?![a-zäöü])|dal\s*segno/.test(t)) return "dalsegno";
+    if (/^\W*fine\W*$/.test(t)) return "fine";
+    if (/^\W*(zur|zum|to|al|alla|vai\s+alla?)\s+(coda|kopf)\W*$/.test(t)) return "zurCoda";
+    if (/^\W*coda\W*$/.test(t)) return "coda";
+    return "";
+  }
+
+  const KLANG = { fine: ["fine", "yes"], dacapo: ["dacapo", "yes"], dalsegno: ["dalsegno", "segno"],
+                  segno: ["segno", "segno"], coda: ["coda", "coda"], zurCoda: ["tocoda", "coda"] };
+  const AM_TAKTENDE = ["fine", "dacapo", "dalsegno", "zurCoda"];
+
+  /** Die Sprungangabe für das Abspielen (und für andere Notenprogramme) an die Richtung hängen. */
+  function sprungAuszeichnen(d, art) {
+    for (const alt of kinder(d, "sound")) alt.remove();
+    if (!KLANG[art]) return;
+    const klang = d.ownerDocument.createElement("sound");
+    klang.setAttribute(KLANG[art][0], KLANG[art][1]);
+    d.appendChild(klang);
+  }
+
+  /** Texte, die einen Sprung bedeuten, aber noch keine Angabe fürs Abspielen tragen (ältere Stücke),
+   *  nachträglich auszeichnen. Rückgabe: Anzahl. */
+  function spruengeAuszeichnen(doc) {
+    let n = 0;
+    for (const d of Array.from(doc.querySelectorAll("measure > direction"))) {
+      if (kind(d, "sound")) continue;
+      const typ = kind(d, "direction-type");
+      const el = typ && kind(typ, "words");
+      const art = el ? sprungArt(el.textContent) : typ && kind(typ, "segno") ? "segno" : "";
+      if (art) { sprungAuszeichnen(d, art); n++; }
+    }
+    return n;
+  }
+
+  /** Stelle im Takt für eine Angabe: am Taktende (vor dem rechten Taktstrich) oder vor einer Note. */
+  function textStelle(m, amEnde, vorNote) {
+    const rechts = strich(m, "right");
+    if (amEnde) return rechts;
+    let ziel = vorNote && vorNote.parentNode === m ? vorNote : kinder(m, "note")[0] || null;
+    while (ziel && kind(ziel, "chord") && ziel.previousElementSibling && ziel.previousElementSibling.tagName === "note") {
+      ziel = ziel.previousElementSibling;             // vor die Hauptnote des Akkords
+    }
+    return ziel || rechts;
+  }
+
+  /** Segno oder Coda-Kopf setzen: art = "segno", "coda" (Ziele, am Taktanfang) oder "zurCoda"
+   *  (Absprung am Taktende). */
+  function zeichenEinfuegen(doc, nr, art) {
+    const block = taktBlock(doc, nr);
+    if (!block || !["segno", "coda", "zurCoda"].includes(art)) return null;
+    const alle = takte(doc);
+    const m = art === "zurCoda" ? alle[block.ende] : alle[block.start];
+    const d = doc.createElement("direction");
+    d.setAttribute("placement", "above");
+    const typ = doc.createElement("direction-type");
+    typ.appendChild(doc.createElement(art === "segno" ? "segno" : "coda"));
+    d.appendChild(typ);
+    sprungAuszeichnen(d, art);
+    m.insertBefore(d, textStelle(m, art === "zurCoda", null));
+    return d;
   }
 
   /** Ein kurzes Zeichen aus Großbuchstaben oder Ziffern („A“, „B2“, „17“) ist ein Studierzeichen. */
@@ -687,10 +923,11 @@ const NotenXML = (() => {
   }
 
   /** Text über die Note setzen (ohne Note: an den Taktanfang). Ein Studierzeichen wird eingerahmt, Text
-   *  mit großem Anfangsbuchstaben fett (Tempo, Abschnitt), sonst kursiv (Vortrag). */
+   *  mit großem Anfangsbuchstaben fett (Tempo, Abschnitt), sonst kursiv (Vortrag). „Fine“, „D.C. …“
+   *  und „D.S. …“ gelten am Taktende und stehen deshalb dort; beim Abspielen werden sie befolgt. */
   function textEinfuegen(doc, nr, text, vorNote) {
     text = String(text || "").replace(/\s+/g, " ").trim().slice(0, 60);
-    const m = takt(doc, nr);
+    let m = takt(doc, nr);
     if (!m || !text) return null;
     const d = doc.createElement("direction");
     d.setAttribute("placement", "above");
@@ -703,12 +940,14 @@ const NotenXML = (() => {
     el.textContent = text;
     typ.appendChild(el);
     d.appendChild(typ);
-    let ziel = vorNote && vorNote.parentNode === m ? vorNote : kinder(m, "note")[0] || null;
-    while (ziel && kind(ziel, "chord") && ziel.previousElementSibling && ziel.previousElementSibling.tagName === "note") {
-      ziel = ziel.previousElementSibling;             // vor die Hauptnote des Akkords
+    const art = el.tagName === "words" ? sprungArt(text) : "";
+    if (art) {
+      sprungAuszeichnen(d, art);
+      if (AM_TAKTENDE.includes(art)) el.setAttribute("halign", "right");     // endet am Taktstrich, wie im Druck
+      const block = taktBlock(doc, nr);                // bei einer Mehrtaktpause: Ende bzw. Anfang des Blocks
+      m = takte(doc)[AM_TAKTENDE.includes(art) ? block.ende : block.start];
     }
-    if (!ziel) ziel = kinder(m, "barline").find((b) => (b.getAttribute("location") || "right") === "right") || null;
-    m.insertBefore(d, ziel);
+    m.insertBefore(d, textStelle(m, AM_TAKTENDE.includes(art), art ? null : vorNote));
     return d;
   }
 
@@ -980,5 +1219,7 @@ const NotenXML = (() => {
     ARTIKULATIONEN, artikulationen, artikulationUmschalten, fuerVerovio,
     taktBlock, taktEinfuegenNach, taktLoeschen, mehrtaktpauseSetzen, pausenLaenge,
     texte, textEinfuegen, textEntfernen, istStudierzeichen,
+    spielBloecke, ablauf, ablaufText,
+    sprungArt, spruengeAuszeichnen, zeichenEinfuegen,
   };
 })();

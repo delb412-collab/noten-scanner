@@ -263,6 +263,68 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
              "Text entfernt; leerer Text und unbekannter Takt werden abgelehnt");
       gleich(["A", "B2", "17", "AB", "Trio", "a", "1234", "A."].map(N.istStudierzeichen), [true, true, true, true, false, false, false, false], "was als Studierzeichen gilt");
       }
+      {
+      // ---------- Abspielfolge: Wiederholungen, Volten, Sprünge ----------
+      const gz = (s) => `<note><pitch><step>${s}</step><octave>5</octave></pitch><duration>4</duration><type>whole</type><voice>1</voice></note>`;
+      const gp = '<note><rest measure="yes"/><duration>4</duration><voice>1</voice></note>';
+      const VOR = '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>';
+      const ZUR = (mal) => `<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"${mal ? ` times="${mal}"` : ""}/></barline>`;
+      const V = (nr, art, ort, wdh) => `<barline location="${ort}"><ending number="${nr}" type="${art}"/>${wdh ? '<repeat direction="backward"/>' : ""}</barline>`;
+      const R = (inhalt, klang) => `<direction placement="above"><direction-type>${inhalt}</direction-type><sound ${klang}/></direction>`;
+      const SEGNO = R("<segno/>", 'segno="segno"'), CODA = R("<coda/>", 'coda="coda"'), ZUCODA = R("<coda/>", 'tocoda="coda"');
+      const FINE = R("<words>Fine</words>", 'fine="yes"');
+      const DC = (t = "D.C. al Fine") => R(`<words>${t}</words>`, 'dacapo="yes"'), DS = (t = "D.S. al Coda") => R(`<words>${t}</words>`, 'dalsegno="segno"');
+      const T = "C";
+      // jeder Eintrag ist der Inhalt eines Takts; @ = die Note, davor/danach Zeichen
+      const stueck = (takte) => N.laden(`<score-partwise><part-list><score-part id="P1"><part-name>T</part-name></score-part></part-list><part id="P1">${
+        takte.map((t, i) => `<measure number="${i + 1}">${t.replace("@", gz(T))}</measure>`).join("")}</part></score-partwise>`);
+      const folge = (takte) => N.ablauf(stueck(takte)).map((i) => i + 1).join(" ");
+      gleich(folge([VOR + "@", "@" + ZUR(), "@"]), "1 2 1 2 3", "Wiederholung mit Anfangszeichen");
+      gleich(folge(["@", "@" + ZUR(), "@"]), "1 2 1 2 3", "Wiederholung ohne Anfangszeichen: zurück zum Stückanfang");
+      gleich(folge([VOR + "@", "@" + ZUR(3), "@"]), "1 2 1 2 1 2 3", "dreimal spielen (times=3)");
+      gleich(folge([VOR + "@", V(1, "start", "left") + "@" + V(1, "stop", "right", true), V(2, "start", "left") + "@" + V(2, "discontinue", "right"), "@"]),
+             "1 2 1 3 4", "Volten: beim zweiten Mal die zweite Klammer");
+      gleich(folge([VOR + "@", V("1, 2", "start", "left") + "@" + V("1, 2", "stop", "right", true).replace("<repeat", '<repeat times="3"'), V(3, "start", "left") + "@" + V(3, "discontinue", "right"), "@"]),
+             "1 2 1 2 1 3 4", "Klammer „1, 2“ und Klammer 3");
+      gleich(folge([VOR + "@", V(1, "start", "left") + "@" + V(1, "stop", "right", true), V(2, "start", "left") + "@" + V(2, "discontinue", "right"), "@", "@" + ZUR(), "@"]),
+             "1 2 1 3 4 5 4 5 6", "zweites Wiederholungsende ohne Anfang: zurück hinter die zweite Klammer");
+      gleich(folge([VOR + "@", "@" + ZUR() + FINE, "@", "@" + DC()]), "1 2 1 2 3 4 1 2", "D.C. al Fine: nach dem Sprung ohne Wiederholung bis Fine");
+      gleich(folge([VOR + "@", "@" + ZUR() + FINE, "@", "@" + DC("D.C. al Fine mit Wiederholung")]), "1 2 1 2 3 4 1 2 1 2", "D.C. al Fine mit Wiederholung");
+      const volten = [VOR + "@", V(1, "start", "left") + "@" + V(1, "stop", "right", true), V(2, "start", "left") + "@" + FINE + V(2, "discontinue", "right"), "@", "@"];
+      gleich(folge([...volten.slice(0, 4), "@" + DC()]), "1 2 1 3 4 5 1 3", "D.C. mit Volten: nach dem Sprung gleich die zweite Klammer");
+      gleich(folge([...volten.slice(0, 4), "@" + DC("D.C. al Fine con rep.")]), "1 2 1 3 4 5 1 2 1 3", "D.C. con rep.: Volten wie beim ersten Mal");
+      const coda = (text) => ["@", SEGNO + "@", VOR + "@", V(1, "start", "left") + "@" + V(1, "stop", "right", true),
+                              V(2, "start", "left") + "@" + V(2, "discontinue", "right") + ZUCODA, "@" + DS(text), CODA + "@", "@"];
+      gleich(folge(coda("D.S. al Coda")), "1 2 3 4 3 5 6 2 3 5 7 8", "D.S. al Coda: vom Segno bis zum Coda-Kopf, dann zur Coda");
+      gleich(folge(coda("D.S. al Coda mit Wiederholung")), "1 2 3 4 3 5 6 2 3 4 3 5 7 8", "D.S. al Coda mit Wiederholung");
+      gleich(folge(["@", SEGNO + "@", "@" + FINE, "@", "@" + DS("D.S. al Fine")]), "1 2 3 4 5 2 3", "D.S. al Fine");
+      gleich(folge(["@", "@" + FINE, "@" + DC(), "@", "@"]), "1 2 3 1 2 4 5", "Trio hinter dem D.C.: nach dem Fine geht es dort weiter");
+      gleich(folge(["@", "@" + FINE, VOR + "@" + ZUR() + DC(), VOR + "@", "@" + ZUR()]), "1 2 3 3 1 2 4 5 4 5", "… und im Trio gelten Wiederholungen wieder");
+      gleich(folge(["@", "@" + FINE, "@", "@" + DS("D.S. al Fine")]), "1 2 3 4", "D.S. ohne Segno: kein Sprung, Fine gilt nicht");
+      gleich(folge(["@", "@" + FINE, "@"]), "1 2 3", "Fine ohne Sprung wird überspielt");
+      gleich(folge(["@", "@" + ZUCODA, "@", CODA + "@"]), "1 2 3 4", "Coda-Kopf ohne Sprung wird überspielt");
+      gleich(folge([SEGNO + "@", "@" + DS("D.S. al Fine") + FINE, SEGNO + "@", "@" + FINE, "@" + DS("D.S. al Fine")]), "1 2 1 2 3 4 5 3 4",
+             "zwei Stücke auf einer Seite: D.S. springt zum nächstgelegenen Segno davor");
+      gleich(folge(["@", "@" + DC("D.C."), "@"]), "1 2 1 2 3", "D.C. ohne Fine: einmal von vorn, dann weiter");
+      const P2 = stueck([VOR + `<attributes><measure-style><multiple-rest>2</multiple-rest></measure-style></attributes>${gp}`, gp + ZUR(), "@"]);
+      gleich([N.spielBloecke(P2).map((b) => `${b.nr}-${b.bis}`).join(" "), N.ablauf(P2).join(" ")], ["1-2 3-3", "0 0 1"],
+             "Mehrtaktpause ist ein Block; das Wiederholungsende an ihrem letzten Takt zählt");
+      gleich(N.ablaufText(stueck(coda("D.S. al Coda"))), "1–4 · 3 · 5–6 · 2–3 · 5 · 7–8", "Abspielfolge zum Nachlesen");
+      gleich(N.ablauf(stueck([VOR + "@" + ZUR(), VOR + "@" + ZUR() + DC("D.C."), "@"])).length < 60, true, "keine Endlosschleife");
+      // Sprungtexte von Hand: Bedeutung erkannt, am Taktende, rechtsbündig
+      gleich(["Fine", "D.C. al Fine (o.W.)", "D.S. al Coda", "zur Coda", "Coda", "(bei Gesang 2 x D.S.)", "vor Fine rit.", "Trio"].map(N.sprungArt),
+             ["fine", "dacapo", "dalsegno", "zurCoda", "coda", "", "", ""], "Bedeutung von Sprungtexten");
+      const S = stueck(["@", "@", "@"]);
+      N.textEinfuegen(S, 2, "D.S. al Fine", N.takt(S, 2).querySelector("note"));
+      N.zeichenEinfuegen(S, 1, "segno");
+      N.zeichenEinfuegen(S, 3, "zurCoda");
+      const reihe = (nr) => Array.from(N.takt(S, nr).children).map((k) => k.tagName + (k.querySelector("sound") ? ":" + k.querySelector("sound").getAttributeNames()[0] : "")).join(" ");
+      gleich([reihe(1), reihe(2), reihe(3), N.takt(S, 2).querySelector("words").getAttribute("halign")],
+             ["attributes direction:segno note", "note direction:dalsegno", "note direction:tocoda", "right"], "Ziele am Taktanfang, Absprünge am Taktende");
+      gleich(N.texte(S, 3).map((t) => t.text + "/" + t.sprung), ["⊕ zur Coda/zurCoda"], "Coda-Kopf in der Textliste");
+      const A = stueck(["@", "@" + '<direction><direction-type><words>Fine</words></direction-type></direction>', "@" + '<direction><direction-type><words>D.C. al Fine</words></direction-type></direction>']);
+      gleich([N.spruengeAuszeichnen(A), N.ablaufText(A)], [2, "1–3 · 1–2"], "ältere Datei: Sprungtexte ohne Abspiel-Angabe werden ausgezeichnet");
+      }
       return pr;
     }, XML);
     for (const [ok, text] of r) ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + text);
