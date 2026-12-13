@@ -247,3 +247,112 @@ def test_keine_falschen_wiederholungen_und_volten():
     seite = bp.Seite(bild)
     assert bp.wiederholungen_suchen(seite) == []
     assert bp.volten_suchen(seite) == []
+
+
+# ---------- Sprungzeichen: Coda-Kopf und Segno ----------
+
+def _coda(bild, x, y, fett=False, streifen=True):
+    """Coda-Kopf mit Mitte (x, y): dünn (Ring mit Kreuz) oder fett (Scheibe mit zwei weißen Streifen)."""
+    if not fett:
+        cv2.ellipse(bild, (x, y), (int(0.9 * AB), int(1.2 * AB)), 0, 0, 360, 0, 3)
+    else:
+        cv2.ellipse(bild, (x, y), (int(1.15 * AB), int(1.3 * AB)), 0, 0, 360, 0, -1)
+        if streifen:
+            for dx in (-0.25, 0.25):
+                cv2.rectangle(bild, (int(x + dx * AB) - 1, y - AB), (int(x + dx * AB) + 1, y + AB), 255, -1)
+    cv2.line(bild, (x - int(1.7 * AB), y), (x + int(1.7 * AB), y), 0, 3)
+    cv2.line(bild, (x, y - int(1.8 * AB)), (x, y + int(1.8 * AB)), 0, 2)
+
+
+def _segno_neu(bild, x, y):
+    """Heutiges Segno mit Mitte (x, y): S, Schrägstrich von links unten nach rechts oben, zwei Punkte."""
+    r = int(0.75 * AB)
+    h = np.zeros((8 * AB, 8 * AB), np.uint8)
+    m = 4 * AB
+    cv2.ellipse(h, (m, m - r), (r, r), 0, 90, 300, 255, 4)                # oberer Bogen des S
+    h |= h[::-1, ::-1]                                                     # der untere ist sein Gegenstück
+    cv2.line(h, (m - AB, m + int(1.6 * AB)), (m + AB, m - int(1.6 * AB)), 255, 3)
+    cv2.circle(h, (m - int(1.4 * AB), m - int(0.35 * AB)), 4, 255, -1)   # frei stehend, einander gegenüber
+    cv2.circle(h, (m + int(1.4 * AB), m + int(0.35 * AB)), 4, 255, -1)
+    teil = bild[y - m:y + m, x - m:x + m]
+    teil[h > 0] = 0
+
+
+def _segno_alt(bild, x, y0):
+    """Altes Segno in der Zeile (Mitte x): ein dichter Block über die ganze Höhe mit zwei Spalten kleiner Löcher."""
+    mitte = y0 + 2 * AB
+    cv2.ellipse(bild, (x, mitte), (AB, int(2.9 * AB)), 0, 0, 360, 0, -1)
+    for dy in (-1.6, -0.8, 0.0, 0.8, 1.6):
+        for dx in (-0.4, 0.4):
+            if abs(dy) < 1.5 or dx < 0:
+                cv2.ellipse(bild, (int(x + dx * AB), int(mitte + dy * AB)), (4, 5), 0, 0, 360, 255, -1)
+
+
+def test_coda_und_segno_gefunden():
+    bild = _seite()
+    a, b, c = SYSTEME
+    _coda(bild, 1040, a - 3 * AB)                              # dünn, über einem Taktstrich
+    _coda(bild, 110, b - 3 * AB, fett=True)                    # fett, am Zeilenanfang über dem Schlüssel
+    _coda(bild, 1360, b - 3 * AB, fett=True, streifen=False)   # fett, Streifen zugelaufen (Foto)
+    _segno_neu(bild, 720, a - 3 * AB)
+    _segno_alt(bild, 180, c)                                   # hinter dem Zeilenanfang
+    _segno_alt(bild, 1920, c)                                  # am Zeilenende auf dem Taktstrich
+    seite = bp.Seite(bild)
+    oben, mitte, unten = (seite.system_bei(1000, y + 2 * AB) for y in SYSTEME)
+    koepfe = sorted((f["system"], round(f["x"] / 10) * 10) for f in bp.coda_suchen(seite))
+    assert koepfe == sorted([(oben, 1040), (mitte, 110), (mitte, 1360)])
+    segni = sorted((f["system"], round(f["x"] / 10) * 10, f["stil"]) for f in bp.segno_suchen(seite))
+    assert segni == sorted([(oben, 720, "neu"), (unten, 180, "alt"), (unten, 1920, "alt")])
+
+
+def test_keine_falschen_coda_und_segno():
+    """Kein Coda-Kopf: Gitter aus Balken und Hälsen über der Zeile, „88“, Kreuz-Vorzeichen, hohle Noten auf
+    Hilfslinien. Kein Segno: Faulenzer (in der Zeile), dicker Taktstrich mit Fehlstellen, Akkord aus
+    hohlen Noten, ein „Z“ und ein „%“ über der Zeile."""
+    bild = _seite()
+    a, b, c = SYSTEME
+    # Sechzehntelgruppe über der Zeile: zwei Balken, vier Hälse bis zur obersten Linie
+    for dy in (0, 14):
+        cv2.rectangle(bild, (460, a - 4 * AB + dy), (640, a - 4 * AB + dy + 8), 0, -1)
+    for x in (460, 520, 580, 640):
+        cv2.line(bild, (x, a - 4 * AB), (x, a), 0, 2)
+    cv2.putText(bild, "88", (800, a - 2 * AB), cv2.FONT_HERSHEY_DUPLEX, 1.6, 0, 3, cv2.LINE_AA)
+    for x in (1100, 1118):                                     # Kreuz-Vorzeichen über der Zeile
+        cv2.line(bild, (x, a - 4 * AB), (x, a - 2 * AB), 0, 2)
+    for y in (a - int(3.4 * AB), a - int(2.6 * AB)):
+        cv2.line(bild, (1090, y + 4), (1128, y - 4), 0, 4)
+    for x, y in ((1400, a - AB), (1424, a - AB - AB // 2)):    # Sekunde aus hohlen Noten auf Hilfslinien
+        cv2.ellipse(bild, (x, y), (12, 8), -25, 0, 360, 0, 2)
+        cv2.line(bild, (x - 20, a - AB), (x + 20, a - AB), 0, 2)
+    _faulenzer(bild, 560, b)
+    cv2.rectangle(bild, (1040, b), (1052, b + 4 * AB), 0, -1)  # dicker Taktstrich mit Fehlstellen
+    for dy in (0.5, 1.2, 2.0, 2.8, 3.5):
+        cv2.circle(bild, (1046, int(b + dy * AB)), 2, 255, -1)
+    for i in range(5):                                         # fünf hohle Noten übereinander
+        cv2.ellipse(bild, (1500, b + i * AB), (12, 8), -25, 0, 360, 0, 2)
+    cv2.putText(bild, "Z", (300, c - 2 * AB), cv2.FONT_HERSHEY_DUPLEX, 2.4, 0, 4, cv2.LINE_AA)
+    cv2.putText(bild, "%", (500, c - 2 * AB), cv2.FONT_HERSHEY_DUPLEX, 2.2, 0, 3, cv2.LINE_AA)
+    seite = bp.Seite(bild)
+    assert bp.coda_suchen(seite) == []
+    assert bp.segno_suchen(seite) == []
+
+
+def test_sprung_art_und_zeilenenden():
+    assert [bp.sprung_art(t) for t in ("Fine", "fine.", "D.C. al Fine (o.W.)", "D. C.", "Da Capo", "D.S. al Coda", "DS al Fine",
+                                       "dal segno", "zur Coda", "al Coda", "Coda", "CODA")] == \
+        ["fine", "fine", "dacapo", "dacapo", "dacapo", "dalsegno", "dalsegno", "dalsegno", "zurCoda", "zurCoda", "coda", "coda"]
+    assert [bp.sprung_art(t) for t in ("vor Fine rit.", "(bei Gesang 2 x D.S.)", "Trio", "dolce", "Finale", "decresc.", "")] == [""] * 7
+    # Eine Zeile aus zwei Stücken (Lücke vor dem Trio) und der Platz rechts neben dem Zeilenende
+    bild = _seite()
+    y0 = SYSTEME[1]
+    bild[y0 - 5:y0 + 4 * AB + 6, 900:1040] = 255
+    bild[SYSTEME[2] - 5:SYSTEME[2] + 4 * AB + 6, 1700:] = 255
+    seite = bp.Seite(bild)
+    k, unten = seite.system_bei(500, y0 + 2 * AB), seite.system_bei(500, SYSTEME[2] + 2 * AB)
+    assert not seite.ausserhalb(500, y0 + 2 * AB) and not seite.ausserhalb(1500, y0 + 2 * AB)      # beide Stücke der Zeile
+    assert seite.ausserhalb(970, y0 + 2 * AB)                                                       # die Lücke dazwischen
+    assert seite.ausserhalb(1850, SYSTEME[2] + 2 * AB) and not seite.ausserhalb(1600, SYSTEME[2] + 2 * AB)
+    assert seite.ausserhalb(500, y0 - 3 * AB)                                                       # über der Zeile
+    assert 70 <= seite.x_bereich(k)[0] <= 90 and 1910 <= seite.x_bereich(k)[1] <= 1930
+    assert 1680 <= seite.x_bereich(unten)[1] <= 1705
+    assert seite.system_ueber(500, y0 - 3 * AB) == k and seite.system_ueber(1850, SYSTEME[2] + 2 * AB) == unten

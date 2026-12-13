@@ -238,7 +238,7 @@ def test_kopf_texte_und_studierzeichen_vom_bild():
     assert gefunden == {"Allegro": (1, "Text", "above"), "dolce": (3, "Text", "above"), "Trio": (6, "Text", "above"),
                         "A": (7, "Zeichen", "above"), "D.C. al Fine": (8, "Text", "above"),
                         "12": (9, "Zeichen", "above"), "rit.": (12, "Text", "below")}
-    assert any("Texte am Bild gelesen" in z for z in nl.ZUSTAND["protokoll"])
+    assert any("am Bild gelesen" in z for z in nl.ZUSTAND["protokoll"])
     # Im Notensatz ist auch das Zeichen an der Mehrtaktpause zu sehen
     import satz
     verovio = pytest.importorskip("verovio")
@@ -248,3 +248,62 @@ def test_kopf_texte_und_studierzeichen_vom_bild():
         '<measure number="1">', '<measure number="1">' + ANGABEN, 1)))
     svg = tk.renderToSVG(1)
     assert svg.count('class="reh') == 2 and "Trio" in svg
+
+
+def test_sprungzeichen_und_sprungtexte_vom_bild():
+    """Segno, Coda-Köpfe und „D.S. al ⊕“ auf einer gezeichneten Seite: Jedes Zeichen kommt an seinen Takt
+    und bekommt seine Bedeutung fürs Abspielen – Ziele am Taktanfang, Absprünge am Taktende."""
+    pytest.importorskip("homr")
+    pytest.importorskip("rapidocr")
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    sys.path.insert(0, os.path.join(HIER, "..", "..", "tests"))
+    import test_bildpruefung as zeichnen                 # die Zeichen-Vorlagen der Bildprüfungs-Tests
+    import bildpruefung as bp
+    import notenleser as nl
+    assert zeichnen.AB == AB
+    bild = np.full((2000, 2000), 255, np.uint8)
+    for y0 in ZEILEN:
+        for k in range(5):
+            cv2.line(bild, (80, y0 + k * AB), (1920, y0 + k * AB), 0, 2)
+        for x in STRICHE:
+            cv2.line(bild, (x, y0), (x, y0 + 4 * AB), 0, 2)
+    zeichnen._segno_neu(bild, 540, ZEILEN[0] - 3 * AB)               # Ziel: über dem Taktstrich vor Takt 2
+    zeichnen._coda(bild, 1460, ZEILEN[0] - 3 * AB)                   # Absprung: über dem Taktstrich nach Takt 3
+    cv2.putText(bild, "D.S. al", (1560, ZEILEN[1] - 50), cv2.FONT_HERSHEY_DUPLEX, 1.6, 0, 2, cv2.LINE_AA)
+    zeichnen._coda(bild, 1800, ZEILEN[1] - 65)                       # „D.S. al ⊕“ über dem Ende von Takt 8
+    zeichnen._segno_alt(bild, 1920, ZEILEN[1])                       # das Segno beim Absprung: kein Ziel
+    zeichnen._coda(bild, 110, ZEILEN[2] - 3 * AB, fett=True)         # Anfang der Coda: über dem Zeilenanfang
+    cv2.putText(bild, "Coda", (200, ZEILEN[2] - 40), cv2.FONT_HERSHEY_DUPLEX, 1.6, 0, 2, cv2.LINE_AA)
+    seite = bp.Seite(bild)
+    if not bp.texte_lesen(seite) and bp.OCR_FEHLER:
+        pytest.skip("Texterkennung nicht verfügbar: " + bp.OCR_FEHLER)
+    takte = []
+    for z, y0 in enumerate(ZEILEN):
+        for i in range(4):
+            x, y = (STRICHE[i] + STRICHE[i + 1]) // 2, y0 + 2 * AB
+            kopf = '<print new-system="yes"/>' if i == 0 and z else ""
+            takte.append(f'<measure number="{4 * z + i + 1}">{kopf}<note><pitch><step>C</step><octave>5</octave></pitch>'
+                         f'<duration>16</duration><voice>1</voice><type>whole</type><!-- imgpos: {x}, {y} --></note></measure>')
+    wurzel = ET.fromstring('<score-partwise><part-list><score-part id="P1"><part-name/></score-part></part-list><part id="P1">'
+                           + "".join(takte) + "</part></score-partwise>", parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+    nl.ZUSTAND.update(protokoll=[], seite=seite, kopf={})
+    wurzel = nl.texte_einsetzen(wurzel)
+    gefunden = {}
+    for takt in wurzel.iter("measure"):
+        kinder = [k for k in takt if k.tag in ("note", "direction")]
+        for k in kinder:
+            if k.tag != "direction":
+                continue
+            typ = k.find("direction-type")[0]
+            klang = k.find("sound")
+            gefunden.setdefault(int(takt.get("number")), []).append((
+                typ.tag if typ.tag != "words" else typ.text, "" if klang is None else next(iter(klang.attrib)),
+                "Anfang" if kinder.index(k) < kinder.index(takt.find("note")) else "Ende"))
+    gefunden = {nr: sorted(liste) for nr, liste in gefunden.items()}
+    assert gefunden == {2: [("segno", "segno", "Anfang")], 3: [("coda", "tocoda", "Ende")],
+                        8: [("D.S. al Coda", "dalsegno", "Ende")],
+                        9: sorted([("coda", "coda", "Anfang"), ("Coda", "", "Anfang")])}, gefunden
+    d = next(d for d in wurzel.iter("direction") if d.find("direction-type/words") is not None and "D.S." in d.find("direction-type/words").text)
+    assert d.find("direction-type/words").get("halign") == "right"       # endet am Taktstrich, wie im Druck
+    assert any("Segno" in z and "Coda-Kopf" in z for z in nl.ZUSTAND["protokoll"])

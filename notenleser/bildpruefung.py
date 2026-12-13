@@ -48,6 +48,48 @@ def _ocr_lesen(bild):
         return ""
 
 
+def _linien_nachfuehren(maske, systeme, ab):
+    """Die berechneten Notenlinien liegen an den Zeilenenden manchmal bis zu einem halben Linienabstand
+    daneben (die Kurve stützt sich dort auf wenige Messstellen, etwa neben Schlüssel und Vorzeichen).
+    Dann bleiben die Linien beim Entfernen stehen und alles, was „über“ oder „in“ der Zeile gemessen
+    wird, verrutscht. Hier wird je Zeile in schmalen Streifen nachgemessen, um wie viel alle fünf Linien
+    gemeinsam versetzt sind, und der Verlauf entsprechend berichtigt. Rückgabe: größter Versatz je System."""
+    h, w = maske.shape
+    breite = max(8, int(2 * ab))
+    spiel = int(0.6 * ab)
+    groesste = []
+    for system in systeme:
+        zentren, versatz = [], []
+        for x0 in range(0, w, breite):
+            x1 = min(w, x0 + breite)
+            mitte = (x0 + x1) / 2
+            ys = [float(linie["verlauf"](mitte)) for linie in system]
+            a, b = int(ys[0] - spiel) - 2, int(ys[4] + spiel) + 3
+            if a < 0 or b > h:
+                continue
+            profil = maske[a:b, x0:x1].sum(axis=1).astype(float)
+            bester, wert = 0, -1.0
+            for d in sorted(range(-spiel, spiel + 1), key=abs):       # bei Gleichstand der kleinere Versatz
+                summe = sum(profil[int(round(y + d)) - a] for y in ys)
+                if summe > wert + 0.5:
+                    bester, wert = d, summe
+            if wert >= 0.75 * 5 * (x1 - x0):                          # hier stehen wirklich fünf Linien
+                zentren.append(mitte)
+                versatz.append(bester)
+        if len(zentren) < 3:
+            groesste.append(0)
+            continue
+        roh = np.array(versatz, dtype=float)
+        glatt = np.array([np.median(roh[max(0, i - 2):i + 3]) for i in range(len(roh))])
+        groesste.append(float(np.abs(glatt).max()))
+        if not np.any(np.abs(glatt) >= 1):
+            continue
+        stellen = np.array(zentren)
+        for linie in system:
+            linie["verlauf"] = (lambda x, f=linie["verlauf"], sx=stellen, sd=glatt: f(x) + np.interp(x, sx, sd))
+    return groesste
+
+
 class Seite:
     def __init__(self, bild):
         self.bild = bild
@@ -55,6 +97,81 @@ class Seite:
         dicke, luecke = notenlinien_masse(self.maske)[:2]
         self.ab = dicke + luecke
         self.systeme = notensysteme_finden(self.maske, self.ab, dicke)
+        self.nachgefuehrt = _linien_nachfuehren(self.maske, self.systeme, self.ab)
+
+    @property
+    def ohne(self):
+        """Die ganze Seite als Maske ohne Notenlinien: In den Linienzonen bleibt nur, was zu einem
+        senkrechten Lauf gehört, der länger ist als eine Linie dick (Zeichen, die die Linie kreuzen)."""
+        if getattr(self, "_ohne", None) is None:
+            m = self.maske
+            h, w = m.shape
+            dicke = max(2, int(round(self.ab * 0.12)) + 1)
+            lang = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((dicke + 2, 1), np.uint8))
+            zone = np.zeros_like(m)
+            xs = np.arange(w)
+            for system in self.systeme:
+                for linie in system:
+                    ys = np.floor(np.asarray(linie["verlauf"](xs), dtype=float)).astype(int)
+                    for d in range(-dicke, dicke + 2):     # lückenlos (Rundung auf .5 ließ sonst Zeilen aus)
+                        zone[np.clip(ys + d, 0, h - 1), xs] = 1
+            self._ohne = np.where(zone > 0, m & lang, m).astype(np.uint8)
+        return self._ohne
+
+    def linien_da(self, k):
+        """Für jede Spalte: Stehen dort die Notenlinien von System k? (Eine Zeile kann aus zwei Stücken
+        bestehen – etwa wenn das Trio nach einer Lücke neu ansetzt –, und rechts neben dem Zeilenende
+        stehen oft Angaben wie „D.S. al Coda“ auf Höhe der Linien: die gehören nicht „in“ die Zeile.)"""
+        if not hasattr(self, "_linien_da"):
+            self._linien_da = {}
+        if k not in self._linien_da:
+            h, w = self.maske.shape
+            xs = np.arange(w)
+            treffer = np.zeros(w, np.int32)
+            spiel = max(2, int(round(0.25 * self.ab)))     # am Zeilenrand liegt die berechnete Linie oft etwas daneben
+            for linie in self.systeme[k]:
+                ys = np.clip(np.round(np.asarray(linie["verlauf"](xs), dtype=float)).astype(int), spiel, h - 1 - spiel)
+                da = np.zeros(w, bool)
+                for d in range(-spiel, spiel + 1):
+                    da |= self.maske[ys + d, xs] > 0
+                treffer += da
+            breite = max(5, int(2 * self.ab))
+            da = np.convolve((treffer >= 4).astype(float), np.ones(breite) / breite, mode="same") > 0.7
+            # kurze Stücke (Text, der zufällig auf Linienhöhe Tinte hat) zählen nicht
+            start = None
+            for x in range(w + 1):
+                if x < w and da[x]:
+                    start = x if start is None else start
+                elif start is not None:
+                    if x - start < 6 * self.ab:
+                        da[start:x] = False
+                    start = None
+            self._linien_da[k] = da
+        return self._linien_da[k]
+
+    def x_bereich(self, k):
+        """Linkes und rechtes Ende der Notenlinien von System k (über alle Stücke der Zeile)."""
+        idx = np.flatnonzero(self.linien_da(k))
+        return (int(idx[0]), int(idx[-1])) if idx.size else (0, self.maske.shape[1] - 1)
+
+    def ausserhalb(self, x, y, rand=0.3):
+        """Liegt der Punkt außerhalb der Notenzeilen (darüber, darunter oder neben einem Zeilenende)?"""
+        k = self.system_bei(x, y)
+        oben, unten = float(self.systeme[k][0]["verlauf"](x)), float(self.systeme[k][4]["verlauf"](x))
+        if not (oben - rand * self.ab <= y <= unten + rand * self.ab):
+            return True
+        da = self.linien_da(k)
+        a, b = max(0, int(x - self.ab)), min(len(da), int(x + self.ab) + 1)
+        return not da[a:b].any()
+
+    def system_ueber(self, x, y):
+        """Das System, zu dem ein Zeichen bei (x, y) gehört: steht es auf Höhe einer Zeile (daneben), diese –
+        sonst die nächste Zeile darunter (Zeichen stehen über ihrer Zeile), unter der letzten diese."""
+        reihen = sorted(range(len(self.systeme)), key=lambda k: float(self.systeme[k][2]["verlauf"](x)))
+        for k in reihen:
+            if y <= float(self.systeme[k][4]["verlauf"](x)) + 0.3 * self.ab:
+                return k
+        return reihen[-1]
 
     def system_bei(self, x, y):
         """Nummer des Systems, dessen Mittellinie bei x am nächsten an y liegt."""
@@ -433,10 +550,11 @@ def instrument_aus_text(text):
 
 
 def angaben_lesen(seite, texte=None):
-    """Vortrags- und Tempoangaben über und unter den Notenzeilen („Trio“, „dolce“, „D.C. al Fine“):
-    Liste {system, x, oben, text, fett, abstand (zur Zeile, in Linienabständen)}. Nicht dabei: der Kopf
-    der Seite, die Fußzeile, Zahlen (Taktnummern, Pausenzahlen, Volten) und einzelne Buchstaben (die liest
-    die Texterkennung auch aus Notenköpfen heraus)."""
+    """Vortrags- und Tempoangaben über, unter und neben den Notenzeilen („Trio“, „dolce“, „D.C. al Fine“):
+    Liste {system, x, x1, y0, y1, oben, neben, text, fett, sprung, abstand (zur Zeile, in Linienabständen)}.
+    sprung sagt, was die Angabe fürs Abspielen bedeutet (siehe sprung_art). Nicht dabei: der Kopf der
+    Seite, die Fußzeile, Zahlen (Taktnummern, Pausenzahlen, Volten) und einzelne Buchstaben (die liest die
+    Texterkennung auch aus Notenköpfen heraus)."""
     texte = texte_lesen(seite) if texte is None else texte
     if not seite.systeme:
         return []
@@ -452,7 +570,9 @@ def angaben_lesen(seite, texte=None):
     aus = []
     for t in texte:
         text = re.sub(r"\s+", " ", t["text"]).strip()
-        if _buchstaben(text) < 3 or t["sicher"] < 0.85 or not _ERLAUBT.match(text.replace("≈", "=")):
+        text = re.sub(r"^D\.?\s*([CS])\.?\s*a[l1I]\b\.?", lambda m_: f"D.{m_.group(1)}. al", text)   # „D.S.a1“
+        sprung = sprung_art(text)
+        if (_buchstaben(text) < 3 and not sprung) or t["sicher"] < 0.85 or not _ERLAUBT.match(text.replace("≈", "=")):
             continue
         if text in (kopf.get("stimme"), ) or (kopf.get("titel") and kopf["titel"].lower() in text.lower() and t["y1"] < _oberkante(seite)):
             continue
@@ -460,11 +580,16 @@ def angaben_lesen(seite, texte=None):
             continue                                    # Urheber-, Verlags- und Rechtevermerke
         cx, cy = (t["x0"] + t["x1"]) / 2, (t["y0"] + t["y1"]) / 2
         # nächstes System: Abstand zur obersten bzw. untersten Linie
-        beste, drueber = None, None
+        beste, drueber, neben = None, None, False
         for k, system in enumerate(seite.systeme):
             o, u = float(system[0]["verlauf"](cx)), float(system[4]["verlauf"](cx))
             if o - 0.3 * ab <= cy <= u + 0.3 * ab:
-                beste = drueber = None                  # mitten im System: kein Text
+                if seite.ausserhalb(cx, cy) and t["x0"] > seite.x_bereich(k)[1] - ab:
+                    # rechts neben dem Zeilenende („D.S. al Coda“, „mit Wiederholung“): gehört zum Schluss der Zeile.
+                    # Die unterste Textzeile gilt als die nächste zur Notenzeile (so bleibt die Reihenfolge im Satz).
+                    beste, drueber, neben = (u - cy, k, True), None, True
+                else:
+                    beste = drueber = None              # mitten im System: kein Text
                 break
             abstand, ist_oben = (o - t["y1"], True) if cy < o else (t["y0"] - u, False)
             if beste is None or abstand < beste[0]:
@@ -473,8 +598,9 @@ def angaben_lesen(seite, texte=None):
                 drueber = (abstand, k, True)
         if beste is None:
             continue
-        # Tempo und Charakter („Trio“, „Scherzo“) stehen über ihrer Zeile – auch wenn die Zeile darüber näher ist
-        if text[:1].isupper() and drueber is not None and drueber[0] <= 7.5 * ab:
+        # Tempo und Charakter („Trio“, „Scherzo“) stehen über ihrer Zeile – auch wenn die Zeile darüber näher
+        # ist. Für „Fine“ und „D.C. …“ gilt das nicht: sie stehen oft unter dem Ende ihrer Zeile.
+        if text[:1].isupper() and not sprung and drueber is not None and drueber[0] <= 7.5 * ab:
             beste = drueber
         abstand, k, ist_oben = beste
         if abstand > (7.5 if ist_oben else 6.0) * ab:
@@ -483,7 +609,7 @@ def angaben_lesen(seite, texte=None):
                 0 <= u["y0"] - t["y1"] < 3.5 * ab and u["x1"] - u["x0"] > 15 * ab and _buchstaben(u["text"]) >= 12 for u in texte):
             continue                                    # unter der letzten Zeile beginnt die Fußzeile: eine
                                                         # Überschrift („Anmerkung“) mit Fließtext direkt darunter
-        if ist_oben and k in kopfzeilen:
+        if ist_oben and not neben and k in kopfzeilen:
             # Über einer Kopfzeile steht links das Tempo. Weiter rechts gehört fast alles zum Kopf (Untertitel,
             # Komponist) – außer was dicht über den Linien steht und Notentext-Größe hat („piu mosso“, „Solo“).
             # Ein Name am rechten Rand („Vorname Nachname“) bleibt auch dann draußen.
@@ -494,10 +620,11 @@ def angaben_lesen(seite, texte=None):
         m = re.match(r"^(.*?[A-Za-zäöü.])\s*[≈=~]\s*(\d{2,3})\s*$", text)
         if m:                                           # Tempoangabe: das Notensymbol liest die Texterkennung nicht
             text = f"{m.group(1).strip()} ({m.group(2)})"
-        text = text.rstrip(" .") + ("." if text.rstrip().endswith(".") and not text.rstrip().endswith(" .") else "")
-        text = re.sub(r"^D\.?\s*([CS])\.?\s*a[l1I]\b\.?", lambda m_: f"D.{m_.group(1)}. al", text)   # „D.S.a1“
+        if not sprung:
+            text = text.rstrip(" .") + ("." if text.rstrip().endswith(".") and not text.rstrip().endswith(" .") else "")
         fett = ist_oben and text[:1].isupper()
-        aus.append(dict(system=k, x=t["x0"], oben=ist_oben, text=text, fett=fett, abstand=abstand / ab))
+        aus.append(dict(system=k, x=t["x0"], x1=t["x1"], y0=t["y0"], y1=t["y1"], oben=ist_oben, neben=neben, text=text,
+                        fett=fett, sprung=sprung, abstand=abstand / ab))
     return aus
 
 
@@ -552,6 +679,227 @@ def studierzeichen_suchen(seite):
 # ----------------------------------------------------------------------------------------------
 # Wiederholungszeichen und Volta-Klammern
 # ----------------------------------------------------------------------------------------------
+# ---------- Sprungzeichen: Coda-Kopf und Segno ----------
+
+def sprung_art(text):
+    """Was ein Text fürs Abspielen bedeutet: "fine", "dacapo" (D.C.), "dalsegno" (D.S.), "zurCoda", "coda"
+    – oder "" für gewöhnlichen Text. Eine Bemerkung in Klammern („(bei Gesang 2 x D.S.)“) ist kein
+    Sprung. (Dieselbe Regel steht in der App: notenxml.js, sprungArt.)"""
+    t = (text or "").strip().lower()
+    if not t or re.fullmatch(r"\(.*\)", t):
+        return ""
+    if re.search(r"(^|[^a-zäöü])d\.?\s?c\.?(?![a-zäöü])|da\s*capo", t):
+        return "dacapo"
+    if re.search(r"(^|[^a-zäöü])d\.?\s?s\.?(?![a-zäöü])|dal\s*segno", t):
+        return "dalsegno"
+    if re.fullmatch(r"\W*fine\W*", t):
+        return "fine"
+    if re.fullmatch(r"\W*(zur|zum|to|al|alla|vai\s+alla?)\s+(coda|kopf)\W*", t):
+        return "zurCoda"
+    if re.fullmatch(r"\W*coda\W*", t):
+        return "coda"
+    return ""
+
+
+def _loecher(maske, ab, klein=0.012, gross=2.6):
+    """Von Tinte umschlossene weiße Flächen: Liste (x, y, Breite, Höhe, Fläche) in Pixeln, nach x sortiert."""
+    konturen, baum = cv2.findContours(maske, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    aus = []
+    if baum is None:
+        return aus
+    for kontur, eintrag in zip(konturen, baum[0]):
+        if eintrag[3] < 0:
+            continue
+        x, y, b, h = cv2.boundingRect(kontur)
+        flaeche = cv2.contourArea(kontur)
+        if b <= gross * ab and h <= gross * ab and flaeche >= klein * ab * ab:
+            aus.append((x, y, b, h, flaeche))
+    aus.sort()
+    return aus
+
+
+def coda_suchen(seite):
+    """Coda-Köpfe (⊕): vier Löcher im Viereck, getrennt durch ein Kreuz aus durchgehender Tinte, das über
+    die Löcher hinausragt. Das trifft die dünne (heutige) und die fette (alte) Form und hängt nicht daran,
+    dass das Zeichen frei steht (am Zeilenanfang berührt es oft den Schlüssel). Gesucht wird nur außerhalb
+    der Notenzeilen – im Liniengitter gäbe es solche Felder überall. Sind die Streifen der fetten Form im
+    Druck oder Foto zugelaufen, bleibt eine dicke Scheibe mit dünnen Armen links und rechts.
+    Liste {x, y, x0, x1, y0, y1, system}."""
+    import bisect
+    m, ab = seite.maske, seite.ab
+    h_bild, w_bild = m.shape
+    L = [l for l in _loecher(m, ab, klein=0.01) if seite.ausserhalb(l[0] + l[2] / 2, l[1] + l[3] / 2)]
+    xs = [l[0] for l in L]
+
+    def nahe(p):
+        """Löcher, die als Nachbar von p in Frage kommen (x in der Nähe)."""
+        return L[bisect.bisect_left(xs, p[0] - 2.7 * ab):bisect.bisect_right(xs, p[0] + p[2] + 0.6 * ab)]
+
+    def neben(p, q, waagrecht):
+        """q liegt dicht rechts von p (bzw. dicht darunter), auf gleicher Höhe und etwa gleich groß."""
+        (px, py, pb, ph, pf), (qx, qy, qb, qh, qf) = p, q
+        if not 1 / 3 <= qf / pf <= 3:
+            return False
+        if waagrecht:
+            luecke, gemeinsam = qx - (px + pb), min(py + ph, qy + qh) - max(py, qy)
+            return (-0.35 * min(pb, qb) <= luecke <= 0.5 * ab and qx + qb / 2 > px + pb / 2
+                    and gemeinsam >= 0.6 * min(ph, qh) and min(ph, qh) >= 0.6 * max(ph, qh))
+        luecke, gemeinsam = qy - (py + ph), min(px + pb, qx + qb) - max(px, qx)
+        return (-0.35 * min(ph, qh) <= luecke <= 0.5 * ab and qy + qh / 2 > py + ph / 2
+                and gemeinsam >= 0.6 * min(pb, qb) and min(pb, qb) >= 0.6 * max(pb, qb))
+
+    def lauf(x, y, dx, dy):
+        """Länge der Tinte von (x, y) aus in eine Richtung (3 Pixel breit)."""
+        n = 0
+        while 0 < x < w_bild - 1 and 0 < y < h_bild - 1:
+            streifen = m[y - 1:y + 2, x] if dx else m[y, x - 1:x + 2]
+            if not streifen.any():
+                break
+            n += 1
+            x, y = x + dx, y + dy
+        return n
+
+    funde = []
+    for a in L:                                         # a = das Loch links oben
+        for b in (q for q in nahe(a) if q is not a and neben(a, q, True)):
+            for c in (q for q in nahe(a) if q is not a and q is not b and neben(a, q, False)):
+                for d in (q for q in nahe(b) if q not in (a, b, c) and neben(c, q, True) and neben(b, q, False)):
+                    x0, x1 = min(a[0], c[0]), max(b[0] + b[2], d[0] + d[2])
+                    y0, y1 = min(a[1], b[1]), max(c[1] + c[3], d[1] + d[3])
+                    if not (0.5 * ab <= x1 - x0 <= 4.2 * ab and 1.0 * ab <= y1 - y0 <= 4.6 * ab):
+                        continue
+                    vier = (a, b, c, d)                 # gleich groß – im Gitter aus Balken und Hälsen sind sie es nicht
+                    if any(min(q[i] for q in vier) < 0.55 * max(q[i] for q in vier) for i in (2, 3)):
+                        continue
+                    sx = int(round((max(a[0] + a[2], c[0] + c[2]) + min(b[0], d[0])) / 2))
+                    sy = int(round((max(a[1] + a[3], b[1] + b[3]) + min(c[1], d[1])) / 2))
+                    if m[y0:y1, sx - 1:sx + 2].max(axis=1).mean() < 0.9 or m[sy - 1:sy + 2, x0:x1].max(axis=0).mean() < 0.9:
+                        continue                        # kein durchgehendes Kreuz zwischen den Löchern
+                    arme = [lauf(sx, y0 - 1, 0, -1), lauf(sx, y1, 0, 1), lauf(x0 - 1, sy, -1, 0), lauf(x1, sy, 1, 0)]
+                    if min(arme) < 0.12 * ab or sum(1 for n in arme if n >= 0.3 * ab) < 3:
+                        continue                        # Ring und Arme: das Kreuz ragt auf allen Seiten hinaus
+                    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+                    if any(abs(f["x"] - cx) < ab and abs(f["y"] - cy) < ab for f in funde):
+                        continue
+                    funde.append(dict(x=cx, y=cy, x0=x0 - arme[2], x1=x1 + arme[3], y0=y0 - arme[0], y1=y1 + arme[1],
+                                      system=seite.system_ueber(cx, cy)))
+
+    # Die fette Form alter Stiche (schwarze Scheibe mit zwei weißen Streifen): Sind die Streifen im Druck
+    # oder Foto zugelaufen, fehlen die Löcher. Dann bleibt eine dicke Scheibe (größer als jeder Notenkopf),
+    # aus der auf halber Höhe links und rechts ein dünner Arm ragt.
+    def kern(groesse):
+        n = max(3, int(round(groesse * ab)) | 1)
+        return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n))
+    dick = cv2.morphologyEx(cv2.morphologyEx(m, cv2.MORPH_CLOSE, kern(0.3)), cv2.MORPH_OPEN, kern(1.6))
+    n, _, stats, zentren = cv2.connectedComponentsWithStats(dick, connectivity=8)
+    for i in range(1, n):
+        x, y, b, h, flaeche = stats[i]
+        cx, cy = float(zentren[i][0]), float(zentren[i][1])
+        if not (1.7 * ab <= b <= 3.6 * ab and 1.7 * ab <= h <= 3.6 * ab and 0.7 <= b / h <= 1.4 and flaeche >= 0.68 * b * h):
+            continue
+        if not seite.ausserhalb(cx, cy) or any(abs(f["x"] - cx) < 1.5 * ab and abs(f["y"] - cy) < 1.5 * ab for f in funde):
+            continue
+        sx, sy = int(round(cx)), int(round(cy))
+
+        def arm(x0, y0, dx, dy):
+            """Dünner Arm ab dem Rand der Scheibe: Länge, solange die Tinte quer dazu schmal bleibt."""
+            laenge, xx, yy = 0, x0, y0
+            while 1 < xx < w_bild - 2 and 1 < yy < h_bild - 2 and laenge < 2 * ab:
+                quer = m[max(0, yy - int(0.5 * ab)):yy + int(0.5 * ab) + 1, xx] if dx else m[yy, max(0, xx - int(0.5 * ab)):xx + int(0.5 * ab) + 1]
+                if not quer.any() or quer.sum() > 0.45 * ab:         # der Arm liegt nicht immer genau auf der Mitte
+                    break
+                laenge += 1
+                xx, yy = xx + dx, yy + dy
+            return laenge
+        arme = [arm(sx, y - 2, 0, -1), arm(sx, y + h + 1, 0, 1), arm(x - 2, sy, -1, 0), arm(x + b + 1, sy, 1, 0)]
+        if min(arme[2], arme[3]) < 0.2 * ab:            # links und rechts; oben und unten stößt oft etwas an
+            continue                                    # (am Zeilenanfang der Schlüssel, darüber die Zeile davor)
+        funde.append(dict(x=cx, y=cy, x0=x - arme[2], x1=x + b + arme[3], y0=y - arme[0], y1=y + h + arme[1],
+                          system=seite.system_ueber(cx, cy)))
+    return funde
+
+
+def segno_suchen(seite):
+    """Segno-Zeichen in beiden Formen. Liste {x, y, x0, x1, y0, y1, system, stil}:
+    - stil "alt": In alten deutschen Stichen steht ein geflochtenes S über die ganze Höhe der Zeile (am
+      Zeilenanfang hinter den Vorzeichen, am Absprung auf dem Taktstrich). Erkennbar an seiner Säule aus
+      kleinen Löchern – die bleibt auch, wenn das Zeichen ein Vorzeichen oder den Taktstrich berührt.
+    - stil "neu": das heutige Zeichen über der Zeile – ein S mit Schrägstrich und zwei Punkten. Es ist
+      punktsymmetrisch (um 180° gedreht deckt es sich), aber nicht spiegelsymmetrisch."""
+    ab = seite.ab
+    funde = []
+    # --- alte Form: Lochsäule in der Zeile
+    ohne = seite.ohne
+    L = _loecher(ohne, ab, klein=0.012, gross=1.3)
+    for k, system in enumerate(seite.systeme):
+        x_von, x_bis = seite.x_bereich(k)
+        im = []
+        for (x, y, b, h, flaeche) in L:
+            cx, cy = x + b / 2, y + h / 2
+            if x_von - ab <= cx <= x_bis + ab:
+                dy = cy - float(system[2]["verlauf"](cx))
+                if abs(dy) <= 3.2 * ab:
+                    im.append((cx, dy, flaeche))
+        im.sort()
+        i = 0
+        while i < len(im):
+            gruppe = [t for t in im[i:] if t[0] - im[i][0] <= 1.7 * ab]
+            ys = [t[1] for t in gruppe]
+            gut = len(gruppe) >= 5 and 1.8 * ab <= max(ys) - min(ys) <= 5.6 * ab and abs(max(ys) + min(ys)) / 2 <= 1.0 * ab
+            # zwei Spalten von Löchern mit nennenswerter Fläche – keine Fehlstellen in einem dicken Taktstrich
+            gut = gut and max(t[0] for t in gruppe) - min(t[0] for t in gruppe) >= 0.35 * ab and sum(t[2] for t in gruppe) >= 0.5 * ab * ab
+            if gut:
+                x0, x1 = int(min(t[0] for t in gruppe) - 0.5 * ab), int(max(t[0] for t in gruppe) + 0.5 * ab) + 1
+                mitte = float(system[2]["verlauf"]((x0 + x1) / 2))
+                y0, y1 = int(mitte - 2.4 * ab), int(mitte + 2.4 * ab)
+                feld = ohne[max(0, y0):y1, max(0, x0):x1]
+                # ein dichter Block über die ganze Höhe der Zeile (kein Akkord, kein Balkengitter)
+                gut = feld.size > 0 and feld.any(axis=1).mean() >= 0.85 and feld.mean() >= 0.4
+            if gut:
+                funde.append(dict(x=(x0 + x1) / 2, y=mitte, x0=x0, x1=x1, y0=mitte - 2.9 * ab, y1=mitte + 2.9 * ab, system=k, stil="alt"))
+                i += len(gruppe)
+            else:
+                i += 1
+    # --- heutige Form: über (oder unter) der Zeile
+    m = seite.maske
+    n, marken, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    b_, h_, f_ = stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT], stats[:, cv2.CC_STAT_AREA]
+    punkte = [i for i in range(1, n) if 0.18 * ab <= b_[i] <= 0.8 * ab and 0.18 * ab <= h_[i] <= 0.8 * ab and f_[i] >= 0.55 * b_[i] * h_[i]]
+    for i in range(1, n):
+        x, y, b, h = stats[i, cv2.CC_STAT_LEFT], stats[i, cv2.CC_STAT_TOP], b_[i], h_[i]
+        if not (1.7 * ab <= h <= 5.2 * ab and 1.0 * ab <= b <= 4.2 * ab and 0.45 <= b / h <= 1.25):
+            continue
+        cx, cy = x + b / 2, y + h / 2
+        if not seite.ausserhalb(cx, cy, rand=0.5):
+            continue
+        teil = marken[y:y + h, x:x + b] == i
+        gedreht, gespiegelt = teil[::-1, ::-1], teil[:, ::-1]
+        punktsym = (teil & gedreht).sum() / max(1, (teil | gedreht).sum())
+        spiegelsym = (teil & gespiegelt).sum() / max(1, (teil | gespiegelt).sum())
+        if punktsym < 0.4 or spiegelsym > 0.62:           # (handschriftliche Notenschriften sind weniger genau)
+            continue
+        # Schrägstrich von links unten nach rechts oben: beste von einigen Geraden zwischen den Ecken
+        schraeg = 0.0
+        ts = np.linspace(0.05, 0.95, 24)
+        for links in (0.0, 0.12, 0.25):
+            for rechts in (1.0, 0.88, 0.75):
+                px = np.clip(np.round((links + ts * (rechts - links)) * (b - 1)).astype(int), 0, b - 1)
+                py = np.clip(np.round((1 - ts) * (h - 1)).astype(int), 0, h - 1)
+                treffer = [teil[max(0, qy - 1):qy + 2, max(0, qx - 1):qx + 2].any() for qx, qy in zip(px, py)]
+                schraeg = max(schraeg, float(np.mean(treffer)))
+        if schraeg < 0.75:
+            continue
+        # die zwei Punkte liegen sich gegenüber (ihr Mittelpunkt ist die Mitte des Zeichens)
+        nah = [(stats[j, cv2.CC_STAT_LEFT] + b_[j] / 2, stats[j, cv2.CC_STAT_TOP] + h_[j] / 2) for j in punkte
+               if abs(stats[j, cv2.CC_STAT_LEFT] + b_[j] / 2 - cx) <= b / 2 + 0.9 * ab and abs(stats[j, cv2.CC_STAT_TOP] + h_[j] / 2 - cy) <= h / 2]
+        paar = any(abs((p[0] + q[0]) / 2 - cx) <= 0.45 * ab and abs((p[1] + q[1]) / 2 - cy) <= 0.45 * ab
+                   and abs(p[0] - q[0]) + abs(p[1] - q[1]) >= 0.8 * ab for a_, p in enumerate(nah) for q in nah[a_ + 1:])
+        if not paar and not (punktsym >= 0.7 and schraeg >= 0.9 and len(nah) >= 1):
+            continue
+        funde.append(dict(x=cx, y=cy, x0=x, x1=x + b, y0=y, y1=y + h, system=seite.system_ueber(cx, cy), stil="neu"))
+    return funde
+
+
 def taktstriche(seite, k, mit_anteil=False):
     """Senkrechte Striche über das ganze System k: Liste (x0, x1) (Spaltenbereiche); mit_anteil: dazu
     der Tintenanteil jeder Spalte über die Systemhöhe."""
@@ -1254,21 +1602,7 @@ class Kopfpruefer:
 
     def __init__(self, seite):
         self.seite = seite
-        m = seite.maske
-        h, w = m.shape
-        ab = seite.ab
-        dicke = max(2, int(round(ab * 0.12)) + 1)
-        # Pixel, die zu einem senkrechten Lauf länger als eine Notenlinie gehören
-        lang = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((dicke + 2, 1), np.uint8))
-        zone = np.zeros_like(m)
-        xs = np.arange(w)
-        for system in seite.systeme:
-            for linie in system:
-                ys = np.floor(np.asarray(linie["verlauf"](xs), dtype=float)).astype(int)
-                for d in range(-dicke, dicke + 2):         # lückenlos (Rundung auf .5 ließ sonst Zeilen aus)
-                    yy = np.clip(ys + d, 0, h - 1)
-                    zone[yy, xs] = 1
-        self.ohne = np.where(zone > 0, m & lang, m).astype(np.uint8)
+        self.ohne = seite.ohne
         self.integral = cv2.integral(self.ohne)
 
     def fuellung(self, x, y, suchbreite=1.2):

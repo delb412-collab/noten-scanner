@@ -12,7 +12,7 @@ Ergänzungen:
      auf die neue Tonart umgerechnet.
   5. Leere Takte (entstehen an Wiederholungszeichen/Volten) werden entfernt.
 """
-import sys, time, os
+import sys, time, os, re
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from collections import Counter, defaultdict
 from fractions import Fraction
@@ -1692,12 +1692,20 @@ def wiederholungen_nach_bild(wurzel):
     return wiederholungsanfang_ergaenzen(wurzel)
 
 
+KLANG = {"fine": ("fine", "yes"), "dacapo": ("dacapo", "yes"), "dalsegno": ("dalsegno", "segno"),
+         "segno": ("segno", "segno"), "coda": ("coda", "coda"), "zurCoda": ("tocoda", "coda")}
+AM_TAKTENDE = ("fine", "dacapo", "dalsegno", "zurCoda")
+
+
 @_zugabe()
 def texte_einsetzen(wurzel):
-    """Was homr nicht liest, aber zum Spielen gebraucht wird: Vortrags- und Tempoangaben („Trio“, „Fine“,
-    „D.C. al Fine“, „dolce“) und eingerahmte Studierzeichen. Die Texterkennung liest die ganze Seite
-    einmal; jede Angabe kommt an die Note, über oder unter der sie steht. Aus dem Kopf der Seite werden
-    Titel und Stimme als Vorschlag gemerkt (ZUSTAND["kopf"])."""
+    """Was homr nicht liest, aber zum Spielen gebraucht wird: Vortrags- und Tempoangaben („Trio“, „dolce“),
+    eingerahmte Studierzeichen und alles, was die Reihenfolge bestimmt – „Fine“, „D.C. al Fine“, „D.S. al
+    Coda“, Segno und Coda-Kopf. Die Texterkennung liest die ganze Seite einmal; die Zeichen findet die
+    Bildprüfung an ihrer Form. Gewöhnliche Angaben kommen an die Note, bei der sie stehen. Sprungangaben
+    bekommen ihre Bedeutung fürs Abspielen (<sound>) und stehen dort, wo sie gelten: Ziele (Segno, Coda)
+    am Anfang ihres Takts, Absprünge (Fine, D.C., D.S., zur Coda) am Ende.
+    Aus dem Kopf der Seite werden Titel und Stimme als Vorschlag gemerkt (ZUSTAND["kopf"])."""
     seite = ZUSTAND.get("seite")
     ZUSTAND["kopf"] = {}
     if seite is None:
@@ -1708,51 +1716,139 @@ def texte_einsetzen(wurzel):
         ZUSTAND["kopf"] = bildpruefung.kopf_lesen(seite, texte)
     angaben = bildpruefung.angaben_lesen(seite, texte) if texte else []
     zeichen = bildpruefung.studierzeichen_suchen(seite)
-    if not angaben and not zeichen:
+    koepfe = bildpruefung.coda_suchen(seite)
+    segni = bildpruefung.segno_suchen(seite)
+    if not angaben and not zeichen and not koepfe and not segni:
         return wurzel
     ab = seite.ab
     gesetzt = Counter()
+    mitte_x = seite.bild.shape[1] / 2
+    zeile = {k: i for i, k in enumerate(sorted(range(len(seite.systeme)), key=lambda k: float(seite.systeme[k][2]["verlauf"](mitte_x))))}
 
-    def einfuegen(einheit, x, element):
-        """Vor die Note setzen, bei der die Angabe steht (die erste ab x), sonst vor die erste Note."""
+    # Ein Zeichen in der Zeile eines Sprungtextes gehört zum Text: „D.S. al ⊕“ heißt „D.S. al Coda“.
+    def im_text(z, a):
+        return a["x"] - ab <= z["x"] <= a["x1"] + 5 * ab and a["y0"] - 0.6 * ab <= z["y"] <= a["y1"] + 0.6 * ab
+    bis_zu = re.compile(r"\b(al|alla|zur|zum|to)\W*$", re.I)
+    for a in angaben:
+        for z in [z for z in koepfe if im_text(z, a) and (a["sprung"] in ("dacapo", "dalsegno") or bis_zu.search(a["text"]))]:
+            koepfe.remove(z)
+            if not re.search("coda", a["text"], re.I):
+                a["text"] = a["text"].rstrip() + (" Coda" if bis_zu.search(a["text"]) else " al Coda")
+                a["sprung"] = a["sprung"] or bildpruefung.sprung_art(a["text"])
+        for z in [z for z in segni if z["stil"] == "neu" and im_text(z, a)]:
+            segni.remove(z)                             # „D. 𝄋 al Coda“: das Zeichen steht für „Segno“
+            if not a["sprung"] and re.match(r"\W*d", a["text"], re.I):
+                a["sprung"] = "dalsegno"
+
+    def richtung(platz, kind, art=""):
+        d = ET.Element("direction", placement=platz)
+        ET.SubElement(d, "direction-type").append(kind)
+        if art:
+            ET.SubElement(d, "sound", {KLANG[art][0]: KLANG[art][1]})
+        return d
+
+    def am_ende(takt, element):
+        rechts = next((i for i, el in enumerate(takt) if el.tag == "barline" and el.get("location", "right") == "right"), len(takt))
+        takt.insert(rechts, element)
+
+    def bei_note(einheit, x, element):
+        """Vor die Note setzen, bei der die Angabe steht (die erste ab x); steht sie hinter allen Noten, ans Taktende."""
         takt = einheit["erster"]
         noten = [el for el in takt if el.tag == "note"]
         ziel = next((el for el in noten if (bildpruefung._imgpos(el) or (-1e9,))[0] >= x - 1.5 * ab), None)
+        if ziel is None and noten and x > einheit["x1"] + 1.5 * ab:
+            am_ende(einheit["letzter"], element)
+            return
         ziel = ziel if ziel is not None else (noten[0] if noten else None)
         takt.insert(list(takt).index(ziel) if ziel is not None else len(takt), element)
-
-    def richtung(platz, kind):
-        d = ET.Element("direction", placement=platz)
-        ET.SubElement(d, "direction-type").append(kind)
-        return d
 
     for teil in wurzel.iter("part"):
         je_system = _einheiten_je_system(teil.findall("measure"), seite)
         if not je_system:
             continue
-        for z in zeichen:                               # Studierzeichen stehen über einem Taktstrich
-            liste = je_system.get(z["system"])
+
+        def ab_hier(system, x):
+            """Die Einheit, die bei x beginnt (Zeichen über einem Taktstrich oder am Zeilenanfang)."""
+            liste = je_system.get(system)
+            return min(liste, key=lambda e: abs((e["links"] if e is not liste[0] else e["x0"] - 2.5 * ab) - x)) if liste else None
+
+        def bis_hier(system, x):
+            """Die Einheit, die bei x endet."""
+            liste = je_system.get(system)
+            return min(liste, key=lambda e: abs((e["rechts"] if e is not liste[-1] else e["x1"] + 2.5 * ab) - x)) if liste else None
+
+        def darin(system, x):
+            liste = je_system.get(system)
             if not liste:
+                return None
+            return next((e for e in liste if e["links"] <= x < e["rechts"]), liste[0] if x < liste[0]["x0"] else liste[-1])
+
+        for z in zeichen:                               # Studierzeichen stehen über einem Taktstrich
+            einheit = ab_hier(z["system"], z["x"])
+            if einheit is None:
                 continue
-            einheit = min(liste, key=lambda e: abs((e["links"] if e is not liste[0] else e["x0"] - 2.5 * ab) - z["x"]))
             kind = ET.Element("rehearsal")
             kind.text = z["text"]
             einheit["erster"].insert(_einfuege_stelle(einheit["erster"]), richtung("above", kind))
             gesetzt["Studierzeichen"] += 1
-        for a in sorted(angaben, key=lambda a: a["abstand"]):   # das Nächste zur Zeile zuerst: so stapelt der Satz
-            liste = je_system.get(a["system"])
-            if not liste:
+
+        # Segno: Das Ziel steht am Anfang eines Takts. Am Zeilenende hinter der letzten Note steht dasselbe
+        # Zeichen noch einmal beim Absprung („D.S.“) – das ist kein Ziel.
+        for z in sorted(segni, key=lambda z: (zeile[z["system"]], z["x"])):
+            liste = je_system.get(z["system"])
+            if not liste or z["x"] > liste[-1]["x1"] + 0.5 * ab:
                 continue
-            einheit = next((e for e in liste if e["links"] <= a["x"] + 0.5 * ab < e["rechts"]), None)
+            einheit = ab_hier(z["system"], z["x"])
+            einheit["erster"].insert(_einfuege_stelle(einheit["erster"]), richtung("above", ET.Element("segno"), "segno"))
+            gesetzt["Segno"] += 1
+
+        # Coda-Köpfe kommen paarweise: der erste ist der Absprung (am Ende seines Takts), der zweite – hinter
+        # dem „D.S./D.C. al Coda“ – der Anfang der Coda.
+        spruenge = sorted((zeile[a["system"]], a["x"]) for a in angaben if a["sprung"] in ("dacapo", "dalsegno"))
+        erwartet = "zurCoda"
+        coda_ab = set()
+        for z in sorted(koepfe, key=lambda z: (zeile[z["system"]], z["x"])):
+            rolle = "zurCoda" if erwartet == "zurCoda" and any(sp > (zeile[z["system"]], z["x"]) for sp in spruenge) else "coda"
+            einheit = bis_hier(z["system"], z["x"]) if rolle == "zurCoda" else ab_hier(z["system"], z["x"])
             if einheit is None:
-                einheit = liste[0] if a["x"] < liste[0]["x0"] else liste[-1]
+                continue
+            erwartet = "coda" if rolle == "zurCoda" else "zurCoda"
+            if rolle == "zurCoda":
+                am_ende(einheit["letzter"], richtung("above", ET.Element("coda"), "zurCoda"))
+            else:
+                einheit["erster"].insert(_einfuege_stelle(einheit["erster"]), richtung("above", ET.Element("coda"), "coda"))
+                coda_ab.add(id(einheit["erster"]))
+            gesetzt["Coda-Kopf"] += 1
+
+        for a in sorted(angaben, key=lambda a: a["abstand"]):   # das Nächste zur Zeile zuerst: so stapelt der Satz
+            if not je_system.get(a["system"]):
+                continue
             kind = ET.Element("words", {"font-weight": "bold"} if a["fett"] else {"font-style": "italic"})
             kind.text = a["text"]
-            einfuegen(einheit, a["x"], richtung("above" if a["oben"] else "below", kind))
-            gesetzt["Textangabe"] += 1
+            platz = "above" if a["oben"] else "below"
+            art = a["sprung"]
+            if art in AM_TAKTENDE:
+                # der Takt, an dessen Ende die Angabe steht (sie ist meist rechtsbündig am Taktstrich gesetzt)
+                einheit = je_system[a["system"]][-1] if a["neben"] else darin(a["system"], (a["x"] + a["x1"]) / 2 - ab)
+                kind.set("halign", "right")
+                am_ende(einheit["letzter"], richtung(platz, kind, art))
+                gesetzt["Sprungangabe"] += 1
+            elif art == "coda":
+                einheit = ab_hier(a["system"], a["x"])
+                schon = id(einheit["erster"]) in coda_ab         # der Coda-Kopf steht schon da: das Wort ist nur Text
+                einheit["erster"].insert(_einfuege_stelle(einheit["erster"]), richtung(platz, kind, "" if schon else "coda"))
+                coda_ab.add(id(einheit["erster"]))
+                gesetzt["Textangabe" if schon else "Sprungangabe"] += 1
+            elif a["neben"]:                            # neben dem Zeilenende („mit Wiederholung“): am Schluss der Zeile
+                kind.set("halign", "right")
+                am_ende(je_system[a["system"]][-1]["letzter"], richtung(platz, kind))
+                gesetzt["Textangabe"] += 1
+            else:
+                bei_note(darin(a["system"], a["x"] + 0.5 * ab), a["x"], richtung(platz, kind))
+                gesetzt["Textangabe"] += 1
         break                                           # Texte nur einmal (erste Stimme)
     if gesetzt:
-        protokoll("Texte am Bild gelesen: " + ", ".join(f"{n}× {t}" for t, n in gesetzt.items()))
+        protokoll("Texte und Zeichen am Bild gelesen: " + ", ".join(f"{n}× {t}" for t, n in gesetzt.items()))
     return wurzel
 
 
