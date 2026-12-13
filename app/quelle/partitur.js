@@ -468,6 +468,8 @@ const Partitur = (() => {
     }
     $("#takt-punkt").classList.toggle("an", !!gewaehlt && gewaehlt.punkte > 0);
     $("#takt-triole").classList.toggle("an", !!gewaehlt && gewaehlt.triole);
+    $("#takt-kreuz").classList.toggle("an", !!gewaehlt && gewaehlt.kreuz);
+    $("#takt-kreuz").disabled = !gewaehlt || gewaehlt.pause;
     $("#takt-pause").textContent = gewaehlt && gewaehlt.pause ? "→ Note" : "→ Pause";
     $("#takt-pause").setAttribute("aria-label", gewaehlt && gewaehlt.pause ? "Pause in Note umwandeln" : "Note in Pause umwandeln");
     for (const k of document.querySelectorAll("#takt-hoch, #takt-runter, #takt-werkzeug [data-alter]")) {
@@ -696,6 +698,7 @@ const Partitur = (() => {
     }
     $("#takt-punkt").addEventListener("click", () => aendern((n) => NotenXML.notenwertSetzen(n.el, n.typ, n.punkte ? 0 : 1, n.triole)));
     $("#takt-triole").addEventListener("click", () => aendern((n) => NotenXML.notenwertSetzen(n.el, n.typ, n.punkte, !n.triole)));
+    $("#takt-kreuz").addEventListener("click", () => aendern((n) => NotenXML.kreuzUmschalten(n.el)));
     $("#takt-pause").addEventListener("click", () => aendern((n, z, liste) => {
       const vorlage = liste.slice(0, editorAuswahl).reverse().find((x) => !x.pause);
       NotenXML.pauseUmschalten(n.el, vorlage);
@@ -840,6 +843,10 @@ const Partitur = (() => {
       try { attr = vrv.getElementAttr(a.id) || {}; if (typeof attr === "string") attr = JSON.parse(attr); } catch (_) { attr = {}; }
       for (const name of String(attr.artic || "").split(/\s+/)) Object.assign(ergebnis, SPIELWEISE[name] || {});
     }
+    // Kreuzkopf (Stampfen, Klatschen): ein Geräusch statt eines Tons
+    let kopf = {};
+    try { kopf = vrv.getElementAttr(id) || {}; if (typeof kopf === "string") kopf = JSON.parse(kopf); } catch (_) { kopf = {}; }
+    if (kopf["head.shape"] === "x") ergebnis.geraeusch = true;
     return ergebnis;
   }
 

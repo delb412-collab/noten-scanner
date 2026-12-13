@@ -900,6 +900,95 @@ def segno_suchen(seite):
     return funde
 
 
+# ---------- Kreuz-Notenköpfe (Stampfer, Klatschen) ----------
+
+def _kreuz_masken(seite):
+    """Für die Kreuzkopf-Prüfung (einmal je Seite): die Maske leicht verbreitert (für die Diagonalen) und
+    die Maske ohne dünne lange waagrechte Linien (Noten- und Hilfslinien) für die Stellen, die leer sein müssen."""
+    if getattr(seite, "_kreuz", None) is None:
+        ab = seite.ab
+        m = seite.maske
+        dicke = max(2, int(round(ab * 0.12)) + 1)
+        breit = cv2.dilate(m, np.ones((3, 3), np.uint8)).astype(bool)
+        waag = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((1, max(3, int(1.0 * ab))), np.uint8)).astype(bool)
+        dick = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((dicke + 2, 1), np.uint8)).astype(bool)
+        hals = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((max(3, int(1.6 * ab)), 1), np.uint8)).astype(bool)
+        ohne_waag = m.astype(bool) & ~(waag & ~dick)                # ohne Noten- und Hilfslinien
+        ohne_linien = ohne_waag & ~hals                             # … und ohne Hälse
+        seite._kreuz = (breit, ohne_linien, hals, ohne_waag)
+    return seite._kreuz
+
+
+def kreuzkopf_bei(seite, x, y, suche_x=0.9, suche_y=0.35):
+    """Steht bei (x, y) – gesucht im Umkreis von suche_x bzw. suche_y Linienabständen – ein Notenkopf in
+    Kreuzform (×)? In Blasmusik-Stimmen steht er für Stampfen oder Klatschen. Ein Kreuz hat Tinte auf
+    beiden Diagonalen bis in die Ecken, aber keine an der senkrechten und waagrechten Mittellinie außer
+    in der Mitte; ein voller oder hohler Kopf hat dort Tinte (Füllung oder Ring), an den Ecken nicht.
+    Noten- und Hilfslinien zählen bei den leeren Stellen nicht. Rückgabe {x, y, b, h} oder None."""
+    ab = seite.ab
+    breit, ohne_linien, hals, ohne_waag = _kreuz_masken(seite)
+    hb, wb = breit.shape
+    cx = x + np.arange(-suche_x, suche_x + 1e-6, 0.1) * ab
+    cy = y + np.arange(-suche_y, suche_y + 1e-6, 0.1) * ab
+    groessen = np.array([1.0, 1.15, 1.3, 1.45]) * ab
+    CX, CY, W = np.meshgrid(cx, cy, groessen, indexing="ij")
+    CX, CY, W = CX.ravel(), CY.ravel(), W.ravel()
+    H = 0.82 * W
+    X0, Y0 = CX - W / 2, CY - H / 2
+
+    def werte(maske, us, vs):
+        px = np.clip(np.round(X0[:, None] + us[None, :] * W[:, None]).astype(int), 0, wb - 1)
+        py = np.clip(np.round(Y0[:, None] + vs[None, :] * H[:, None]).astype(int), 0, hb - 1)
+        return maske[py, px]
+
+    t = np.linspace(0.04, 0.96, 19)
+    d1 = werte(breit, t, t).mean(axis=1)
+    d2 = werte(breit, t, 1 - t).mean(axis=1)
+    # Tinte bis in alle vier Ecken (je an einer von drei Stellen nahe dem Ende der Diagonale)
+    nah, fern = np.array([0.04, 0.08, 0.12]), np.array([0.96, 0.92, 0.88])
+    ecken = np.minimum.reduce([werte(breit, us, vs).any(axis=1)
+                               for us, vs in ((nah, nah), (fern, nah), (nah, fern), (fern, fern))])
+    mitte = werte(breit, np.array([0.5, 0.45, 0.55, 0.5, 0.5]), np.array([0.5, 0.5, 0.5, 0.45, 0.55])).mean(axis=1)
+    # an den äußeren Teilen der Mittellinien leer (die Kreuzung selbst darf im Foto zu einem Fleck zulaufen;
+    # ein Rest der Notenlinie am Arm ist erlaubt)
+    rand = np.r_[np.linspace(0.04, 0.22, 5), np.linspace(0.78, 0.96, 5)]
+    senkrecht = werte(ohne_linien, np.full(10, 0.5), rand).mean(axis=1)
+    waagrecht = werte(ohne_linien, rand, np.full(10, 0.5)).mean(axis=1)
+    gut = (np.minimum(d1, d2) >= 0.85) & ecken & (mitte >= 0.6) & (senkrecht <= 0.2) & (waagrecht <= 0.2)
+    if not gut.any():
+        return None
+    wert = np.minimum(d1, d2) - senkrecht - waagrecht - 0.02 * np.hypot(CX - x, CY - y) / ab
+    # Ein Kreuz besteht nur aus seinen zwei Strichen: Fast alle Tinte im Feld liegt nah an den Diagonalen.
+    # (Zwei hohle Köpfe als Sekunde ergeben mit ihren Ringen auch ein Kreuzmuster – aber mit viel Tinte daneben.)
+    for i in np.argsort(-np.where(gut, wert, -9))[:12]:
+        if not gut[i]:
+            break
+        x0, y0, w, h = int(round(X0[i])), int(round(Y0[i])), int(round(W[i])), int(round(H[i]))
+        feld = ohne_linien[max(0, y0):y0 + h, max(0, x0):x0 + w]
+        if feld.sum() < 4:
+            continue
+        py, px = np.nonzero(feld)
+        px, py = px + max(0, x0) - X0[i], py + max(0, y0) - Y0[i]
+        laenge = np.hypot(W[i], H[i])
+        abstand = np.minimum(np.abs(px * H[i] - py * W[i]), np.abs(px * H[i] - (H[i] - py) * W[i])) / laenge
+        if (abstand > 0.2 * ab).mean() > 0.15:
+            continue
+        # Ein Kopf steht für sich: Rings ums Feld (ohne Linien und Hälse) kaum Tinte. Bei einer Sekunde
+        # liegt dort der zweite Kopf, und zusammen füllen beide das Feld zu mehr als der Hälfte.
+        r = int(round(0.3 * ab))
+        umfeld = ohne_linien[max(0, y0 - r):y0 + h + r, max(0, x0 - r):x0 + w + r]
+        ring = (umfeld.sum() - feld.sum()) / max(1, umfeld.size - feld.size)
+        if ring > 0.12 or ohne_waag[max(0, y0):y0 + h, max(0, x0):x0 + w].mean() > 0.5:
+            continue
+        # Der Hals setzt an einer Ecke an; ein langer senkrechter Strich durchs Innere gehört zu etwas anderem
+        # (Auflösungszeichen, Kreuz-Vorzeichen, Taktstrich)
+        innen = hals[max(0, y0):y0 + h, max(0, x0 + int(0.15 * w)):x0 + int(0.85 * w)]
+        if innen.size and innen.any(axis=1).mean() > 0.5 and innen.any(axis=0).sum() >= 2:
+            continue
+        return dict(x=float(CX[i]), y=float(CY[i]), b=float(W[i]), h=float(H[i]))
+    return None
+
+
 def taktstriche(seite, k, mit_anteil=False):
     """Senkrechte Striche über das ganze System k: Liste (x0, x1) (Spaltenbereiche); mit_anteil: dazu
     der Tintenanteil jeder Spalte über die Systemhöhe."""

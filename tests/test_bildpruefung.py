@@ -356,3 +356,52 @@ def test_sprung_art_und_zeilenenden():
     assert 70 <= seite.x_bereich(k)[0] <= 90 and 1910 <= seite.x_bereich(k)[1] <= 1930
     assert 1680 <= seite.x_bereich(unten)[1] <= 1705
     assert seite.system_ueber(500, y0 - 3 * AB) == k and seite.system_ueber(1850, SYSTEME[2] + 2 * AB) == unten
+
+
+# ---------- Kreuz-Notenköpfe (Stampfer) ----------
+
+def _kreuzkopf(bild, x, y, dick=2, hals=0):
+    """Kreuzkopf mit Mitte (x, y); hals=1: Hals nach oben an der rechten Ecke, -1: nach unten an der linken."""
+    bx, by = int(0.55 * AB), int(0.45 * AB)
+    cv2.line(bild, (x - bx, y - by), (x + bx, y + by), 0, dick)
+    cv2.line(bild, (x - bx, y + by), (x + bx, y - by), 0, dick)
+    if hals == 1:
+        cv2.line(bild, (x + bx, y - by), (x + bx, y - 3 * AB), 0, 2)
+    elif hals == -1:
+        cv2.line(bild, (x - bx, y + by), (x - bx, y + 3 * AB), 0, 2)
+
+
+def test_kreuzkoepfe_und_andere_koepfe():
+    bild = _seite()
+    a, b, c = SYSTEME
+    kreuze = [(160, a + 2 * AB, 2, 1),          # auf der Mittellinie, dünn, Hals nach oben
+              (240, a + AB // 2, 4, -1),        # im Zwischenraum, kräftig, Hals nach unten
+              (320, a + 5 * AB, 2, 1),          # unter der Zeile auf einer Hilfslinie
+              (480, a - AB, 3, -1)]             # über der Zeile auf einer Hilfslinie
+    for x, y, dick, hals in kreuze:
+        if y > a + 4 * AB or y < a:
+            cv2.line(bild, (x - int(0.9 * AB), y), (x + int(0.9 * AB), y), 0, 2)
+        _kreuzkopf(bild, x, y, dick, hals)
+    andere = []
+    for i, (x, hohl) in enumerate(((600, False), (680, True), (760, False), (840, True))):     # volle und hohle Köpfe
+        y = a + (1 + i % 2) * AB if i < 2 else a + int(1.5 * AB)
+        cv2.ellipse(bild, (x, y), (12, 8), -25, 0, 360, 0, 2 if hohl else -1)
+        cv2.line(bild, (x + 11, y - 3), (x + 11, y - 3 * AB), 0, 2)
+        andere.append((x, y))
+    for dx, dy in ((0, 0), (22, -AB // 2)):                                                 # Sekunde aus hohlen Köpfen
+        cv2.ellipse(bild, (1100 + dx, b + 2 * AB + dy), (12, 8), -25, 0, 360, 0, 3)
+    cv2.line(bild, (1111, b + 2 * AB - 3), (1111, b - AB), 0, 2)
+    andere += [(1100, b + 2 * AB), (1122, b + int(1.5 * AB))]
+    x = 1300                                                                              # Auflösungszeichen vor einem Kopf
+    cv2.line(bild, (x - 6, b + AB), (x - 6, b + 3 * AB + 4), 0, 2)
+    cv2.line(bild, (x + 6, b + 2 * AB - 4), (x + 6, b + 4 * AB), 0, 2)
+    for yy in (b + int(1.9 * AB), b + int(2.7 * AB)):
+        cv2.line(bild, (x - 6, yy + 3), (x + 6, yy - 3), 0, 4)
+    cv2.ellipse(bild, (x + 30, b + int(2.5 * AB)), (13, 9), -25, 0, 360, 0, 3)
+    andere.append((x + 30, b + int(2.5 * AB)))
+    seite = bp.Seite(bild)
+    for x, y, _, _ in kreuze:
+        fund = bp.kreuzkopf_bei(seite, x + 12, y)                   # homrs Lage liegt etwas daneben
+        assert fund and abs(fund["x"] - x) <= 0.25 * AB and abs(fund["y"] - y) <= 0.25 * AB, (x, y, fund)
+    for x, y in andere:
+        assert bp.kreuzkopf_bei(seite, x, y) is None, (x, y)

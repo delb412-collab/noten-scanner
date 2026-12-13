@@ -47,8 +47,30 @@ class Spieler {
     this.knoten.push(osc);
   }
 
-  /** noten: [{zeit (s), dauer (s), midi, id, kurz?, lautstaerke?}], beiNote(id, an) für die Markierung.
-   *  kurz: Anteil der Dauer, der klingt (Staccato); lautstaerke: z. B. für Akzente. */
+  /** Kurzes dumpfes Geräusch (Stampfen, Klatschen) statt eines Tons: gefiltertes Rauschen. */
+  geraeusch(start, lautstaerke = 0.22) {
+    const c = this.ctx;
+    if (!this.rauschen) {
+      const n = Math.floor(c.sampleRate * 0.25);
+      this.rauschen = c.createBuffer(1, n, c.sampleRate);
+      const d = this.rauschen.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (n / 6));
+    }
+    const quelle = c.createBufferSource();
+    quelle.buffer = this.rauschen;
+    const filter = c.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 700;
+    const huelle = c.createGain();
+    huelle.gain.value = lautstaerke * 3;
+    quelle.connect(filter).connect(huelle).connect(this.haupt);
+    quelle.start(start);
+    quelle.stop(start + 0.25);
+    this.knoten.push(quelle);
+  }
+
+  /** noten: [{zeit (s), dauer (s), midi, id, kurz?, lautstaerke?, geraeusch?}], beiNote(id, an) für die Markierung.
+   *  kurz: Anteil der Dauer, der klingt (Staccato); lautstaerke: z. B. für Akzente; geraeusch: Kreuzkopf. */
   async spielen(noten, { beiNote, fertig, ab = 0 } = {}) {
     await this.vorbereiten();
     this.stoppen();
@@ -56,7 +78,8 @@ class Spieler {
     const start = this.ctx.currentTime + 0.15;
     const liste = noten.filter((n) => n.zeit >= ab).map((n) => ({ ...n, zeit: n.zeit - ab }));
     for (const n of liste) {
-      this.ton(440 * Math.pow(2, (n.midi - 69) / 12), start + n.zeit, n.dauer * (n.kurz || 1), n.lautstaerke);
+      if (n.geraeusch) this.geraeusch(start + n.zeit, n.lautstaerke);
+      else this.ton(440 * Math.pow(2, (n.midi - 69) / 12), start + n.zeit, n.dauer * (n.kurz || 1), n.lautstaerke);
     }
     const ereignisse = [];
     for (const n of liste) {

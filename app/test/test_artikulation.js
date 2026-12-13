@@ -69,6 +69,26 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     await s.waitForTimeout(300);
     const frei = await s.$$eval("#takt-werkzeug [data-artikulation]", (l) => l.filter((b) => !b.disabled).map((b) => b.dataset.artikulation));
     pruefen(JSON.stringify(frei) === JSON.stringify(["fermata"]), "Bei einer Pause nur Fermate: " + JSON.stringify(frei));
+    // Kreuzkopf (Stampfen): an der dritten Note setzen; bei der Pause gesperrt
+    pruefen(await s.isDisabled("#takt-kreuz"), "Bei einer Pause ist „× Kopf“ gesperrt");
+    await s.click("#takt-noten .notenchip >> nth=2");
+    await s.click("#takt-kreuz");
+    await s.waitForTimeout(300);
+    let z = await s.evaluate(() => {
+      const n = NotenXML.takt(Partitur._P.doc, 2).querySelectorAll("note")[2];
+      return { kopf: (n.querySelector("notehead") || {}).textContent, reihe: Array.from(n.children).map((k) => k.tagName).join(" "),
+               an: document.querySelector("#takt-kreuz").classList.contains("an"),
+               chip: (document.querySelectorAll("#takt-noten .notenchip")[2].querySelector(".art") || {}).textContent || "",
+               bild: document.querySelectorAll("#partitur-noten g.measure")[1].querySelectorAll("g.note").length };
+    });
+    pruefen(z.kopf === "x" && z.reihe === "pitch duration type voice notehead" && z.an && z.chip === "×",
+            `Kreuzkopf gesetzt (${z.reihe}; Knopf an=${z.an}; Notenknopf "${z.chip}")`);
+    const laut = await s.evaluate(() => Partitur._abspielNoten().map((x) => (x.geraeusch ? "G" : "T") + x.midi).join(" "));
+    pruefen(/T79 G83 T84$/.test(laut), "Abspielen: die Kreuzkopf-Note ist ein Geräusch (die zweite ist jetzt eine Pause) – " + laut);
+    await s.click("#takt-kreuz");
+    await s.waitForTimeout(300);
+    z = await s.evaluate(() => NotenXML.takt(Partitur._P.doc, 2).querySelectorAll("note")[2].querySelector("notehead"));
+    pruefen(z === null, "Noch einmal: wieder ein normaler Kopf");
   } catch (fehler) {
     ergebnis.push("ABBRUCH: " + fehler.message.split("\n")[0]);
   } finally {

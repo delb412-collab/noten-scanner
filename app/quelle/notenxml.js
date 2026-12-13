@@ -132,7 +132,20 @@ const NotenXML = (() => {
       stimme: text(note, "voice", "1"),
       dauer: Number(text(note, "duration", "0")),
       ganztakt: !!(kind(note, "rest") && kind(note, "rest").getAttribute("measure") === "yes"),
+      kreuz: text(note, "notehead") === "x",
     };
+  }
+
+  /** Kopfform Kreuz (Stampfen, Klatschen) an- oder ausschalten; Rückgabe: jetzt Kreuz? Pausen haben keinen Kopf. */
+  function kreuzUmschalten(note) {
+    if (kind(note, "rest")) return false;
+    const alt = kind(note, "notehead");
+    if (alt && alt.textContent.trim() === "x") { alt.remove(); return false; }
+    if (alt) alt.remove();
+    const kopf = note.ownerDocument.createElement("notehead");
+    kopf.textContent = "x";
+    einordnen(note, kopf);
+    return true;
   }
 
   function noten(m) {
@@ -1204,7 +1217,8 @@ const NotenXML = (() => {
   const ZEICHEN = { whole: "Ganze", half: "Halbe", quarter: "♩", eighth: "♪", "16th": "16tel", "32nd": "32tel", "64th": "64tel" };
 
   function beschriftung(n) {
-    const zeichen = n.el ? artikulationen(n.el).map((a) => ARTIKULATIONEN.find((x) => x.name === a).zeichen).join(" ") : "";
+    const zeichen = [n.kreuz ? "×" : "", n.el ? artikulationen(n.el).map((a) => ARTIKULATIONEN.find((x) => x.name === a).zeichen).join(" ") : ""]
+      .filter(Boolean).join(" ");
     if (n.pause && n.ganztakt) return { wert: "Takt", name: "Ganztaktpause", zeichen };
     const wert = (ZEICHEN[n.typ] || "?") + ".".repeat(n.punkte) + (n.triole ? "³" : "");
     if (n.pause) return { wert, name: "Pause", zeichen };
@@ -1221,5 +1235,6 @@ const NotenXML = (() => {
     texte, textEinfuegen, textEntfernen, istStudierzeichen,
     spielBloecke, ablauf, ablaufText,
     sprungArt, spruengeAuszeichnen, zeichenEinfuegen,
+    kreuzUmschalten,
   };
 })();

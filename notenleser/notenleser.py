@@ -157,6 +157,8 @@ def _bildposition_mit_sicherheit(xml, symbol):
         teile.append("korrektur=" + symbol.korrektur)
     if getattr(symbol, "unsicher", None):
         teile.append("unsicher=" + symbol.unsicher)
+    if getattr(symbol, "kopf_form", None):
+        teile.append("kopf=" + symbol.kopf_form)
     if teile:
         xml.append(ET.Comment(" sicher: " + "; ".join(teile) + " "))
 
@@ -1140,7 +1142,55 @@ def erkennen(bildpfad, schluessel_vorgabe=True, reparatur=True):
         neue = akkorde_pruefen(neue, bildpfad)
     except Exception as fehler:                       # Gegenprobe ist eine Zugabe – nie daran scheitern
         protokoll(f"Gegenprobe am Bild übersprungen: {fehler}")
-    return artikulationen_pruefen(neue, bildpfad)
+    neue = artikulationen_pruefen(neue, bildpfad)
+    return kreuzkoepfe_pruefen(neue, bildpfad)
+
+
+@_zugabe()
+def kreuzkoepfe_pruefen(stimmen, bildpfad):
+    """Notenköpfe in Kreuzform (Stampfen, Klatschen) am Bild erkennen. homr kennt sie nicht und liest dort
+    eine gewöhnliche Note. Steht an der Stelle der Note im Bild ein Kreuz, bekommt sie die Kopfform „x“
+    (im Notentext <notehead>x</notehead>; die App spielt sie als Geräusch statt als Ton)."""
+    import cv2
+    import bildpruefung
+    seite = ZUSTAND.get("seite")
+    if seite is None:
+        seite = bildpruefung.Seite(cv2.imread(bildpfad, 0))
+    kp = bildpruefung.Kopfpruefer(seite)
+    n = 0
+    for stimme in stimmen:
+        schl_je, zeile_von, hinweis = _zeilen_hinweise(stimme)
+        for i, s in enumerate(stimme):
+            if (not s.rhythm.startswith("note") or s.pitch in (nonote, empty) or zeile_von[i] not in hinweis
+                    or getattr(s, "image_coordinates", None) is None or s.lift in ("##", "bb")):
+                continue                                # (ein Doppelkreuz neben dem Kopf sähe aus wie ein Kreuzkopf)
+            x = float(s.image_coordinates[0])
+            y = kp.soll_y(x, hinweis[zeile_von[i]], s.pitch, schl_je[i])
+            if bildpruefung.kreuzkopf_bei(seite, x, y):
+                s.kopf_form = "x"
+                n += 1
+    if n:
+        protokoll(f"Kreuz-Notenköpfe am Bild erkannt: {n}")
+    return stimmen
+
+
+def notenkoepfe_setzen(wurzel):
+    """Besondere Kopfformen aus der Bildprüfung (Kommentar „kopf=x“) als <notehead> eintragen – an der
+    Stelle, die MusicXML verlangt (nach type, dot, accidental, time-modification, stem)."""
+    davor = ("pitch", "rest", "unpitched", "duration", "tie", "voice", "type", "dot", "accidental", "time-modification", "stem")
+    for note in wurzel.iter("note"):
+        form = None
+        for k in note:
+            if k.tag is ET.Comment:
+                m = re.search(r"kopf=(\w+)", k.text or "")
+                form = m.group(1) if m else form
+        if not form or note.find("notehead") is not None:
+            continue
+        stelle = max((i + 1 for i, k in enumerate(note) if k.tag in davor), default=0)
+        kopf = ET.Element("notehead")
+        kopf.text = form
+        note.insert(stelle, kopf)
+    return wurzel
 
 
 # Artikulationen: Kürzel der Bildprüfung -> homr-Namen. Den Keil (sz) entscheidet das Bild nicht: ein
@@ -2237,6 +2287,7 @@ def als_musicxml(stimmen, titel="", leere_weg=True, bild=None):
         wurzel = wiederholungen_nach_bild(wurzel)
         wurzel = texte_einsetzen(wurzel)
     wurzel = vorzeichen_setzen(wurzel)
+    wurzel = notenkoepfe_setzen(wurzel)
     return ET.tostring(wurzel, encoding="unicode", xml_declaration=True)
 
 
