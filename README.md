@@ -132,23 +132,25 @@ oder entfernt – sonst zöge der Notensatz einen Bogen über die halbe Seite. A
 sind an denselben sechs Seiten abgestimmt, an denen sie gemessen wurden; bei anderen
 Notenschriften ist mit Fehlfunden zu rechnen (falsche Texte lassen sich unter „Text …“ löschen).
 
-### Vereins-Server einrichten (einmalig, kostenlos)
+### Vereins-Server einrichten (einmalig)
 
-Der Server läuft als kostenloser **Hugging Face Space** (2 Prozessorkerne, 16 GB Speicher).
-Nach längerer Pause schläft er ein; der erste Aufruf danach dauert 1–2 Minuten.
+Der Server läuft bei **Google Cloud Run**: Er startet nur, wenn jemand ihn braucht, und bleibt
+für einen Verein fast immer in der kostenlosen Stufe (Google verlangt aber ein Rechnungskonto mit
+Kreditkarte; eine Kostenwarnung per E-Mail wird mit eingerichtet). Nach einer Pause dauert der
+erste Aufruf etwa eine halbe bis eine Minute.
 
-1. Konto bei [huggingface.co](https://huggingface.co/join) anlegen. Unter
-   *Settings → Access Tokens* einen Token mit der Rolle **Write** erstellen.
-2. Im GitHub-Repository unter *Settings → Secrets and variables → Actions* eintragen:
-   - **Secret** `HF_TOKEN` – der Token von Hugging Face
-   - **Secret** `VEREIN_KENNWORT` – ein selbst gewähltes Kennwort für den Verein (Pflicht: ohne
-     Kennwort nimmt der Server im Internet keine Aufträge an)
-   - **Variable** `HF_SPACE` – z. B. `meinname/noten-scanner` (Hugging-Face-Name/Space-Name)
-3. Unter *Actions* „Server zu Hugging Face“ starten (läuft danach bei jeder Änderung von
-   selbst). Der Space wird angelegt und gebaut (beim ersten Mal ca. 10–15 Minuten). Die
-   Bibliothek liegt in einem **privaten** Datensatz `meinname/noten-bibliothek`.
-4. Danach „Handy-App veröffentlichen“ einmal neu starten: Die App kennt dann die
-   Server-Adresse. Jedes Mitglied gibt in der App unter ⚙︎ nur noch das **Vereinskennwort** ein.
+Kurz: In der Google Cloud Console ein Projekt mit Rechnungskonto anlegen, in der Cloud Shell
+`server/cloudrun_einrichten.sh` starten, die zwei angezeigten Werte (`GCP_PROJEKT`,
+`GCP_PROJEKTNUMMER`) bei GitHub als Variablen eintragen, dazu das Secret `VEREIN_KENNWORT`
+(Kennwort für den Verein; ohne Kennwort nimmt der Server keine Aufträge an), dann unter *Actions*
+„Server zu Google Cloud Run“ starten. Die ausführliche Anleitung steht in
+[server/GOOGLE_CLOUD.md](server/GOOGLE_CLOUD.md). Danach bringt GitHub jede Änderung am Server
+von selbst zu Google und baut die App mit der Server-Adresse neu. Jedes Mitglied gibt in der App
+unter ⚙︎ nur noch das **Vereinskennwort** ein.
+
+(Früher lief der Server als Hugging Face Space. Docker-Spaces gibt es dort inzwischen nur noch
+mit Bezahl-Abo; der Ablauf „Server zu Hugging Face“ ist noch da, läuft aber nicht mehr, sobald
+Google eingerichtet ist.)
 
 Lokal testen: `cd server && pip install -r requirements.txt && homr --init &&
 VEREIN_KENNWORT=test uvicorn app:app --port 7860`, in der App als Server-Adresse
@@ -286,7 +288,8 @@ app/
 notenleser/          Notenerkennung: homr + eigene Prüfungen (notenleser.py, bildpruefung.py),
                      Prüfstand mit Grundwahrheit (pruefstand.py), Werkzeuge zur Fehlersuche
 server/              Vereins-Server (FastAPI): app.py, erkennung.py, satz.py (PDF), ablage.py
-                     (Bibliothek lokal/Hugging Face), Dockerfile, tests/
+                     (Bibliothek als Ordner – bei Google ein Cloud-Storage-Eimer), Dockerfile,
+                     cloudrun_einrichten.sh + GOOGLE_CLOUD.md (Google Cloud Run), tests/
 ```
 
 Die Notenerkennung (Ordner `notenleser/` und `server/`) baut auf homr auf und steht deshalb

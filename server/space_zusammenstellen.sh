@@ -1,5 +1,6 @@
 #!/bin/sh
-# Stellt den Inhalt des Hugging-Face-Space zusammen (wird von der GitHub-Action genutzt).
+# Stellt den Inhalt des Server-Abbilds zusammen (für Google Cloud Run und Hugging Face Spaces;
+# wird von den GitHub-Abläufen cloudrun.yml und server.yml genutzt).
 # Aufruf: sh server/space_zusammenstellen.sh <zielordner>
 set -e
 ZIEL="${1:-space}"

@@ -1,5 +1,5 @@
 /* Noten-Scanner – Notenerkennung, Partitur-Ansicht, Korrektur, Abspielen, Transponieren, Bibliothek.
- * Die Erkennung läuft auf dem Vereins-Server (Hugging Face Space), alles andere im Browser.
+ * Die Erkennung läuft auf dem Vereins-Server (Google Cloud Run), alles andere im Browser.
  * Verwendet aus app.js: $, melden, fragen, herunterladen, worker, zustand, fertigeSeiten, VERSION. */
 "use strict";
 
@@ -25,7 +25,8 @@ const Partitur = (() => {
 
   /* ---------- Server ---------- */
 
-  const VOREINGESTELLT = "__SERVER__";          // beim Bauen eingetragen (GitHub-Variable HF_SPACE)
+  const VOREINGESTELLT = "__SERVER__";          // beim Bauen eingetragen (Vereins-Server bei Google Cloud Run)
+  const HF = /\.hf\.space$/i;
 
   function server() {
     let adresse = "";
@@ -34,6 +35,8 @@ const Partitur = (() => {
       adresse = (localStorage.getItem("server-adresse") || "").trim().replace(/\/+$/, "");
       kennwort = localStorage.getItem("server-kennwort") || "";
     } catch (_) { /* kein Speicher */ }
+    // Umzug des Vereins-Servers: eine früher gemerkte Hugging-Face-Adresse gilt nicht mehr
+    if (HF.test(adresse) && VOREINGESTELLT.startsWith("https://") && !HF.test(VOREINGESTELLT)) adresse = "";
     if (!adresse && VOREINGESTELLT.startsWith("https://")) adresse = VOREINGESTELLT;
     return { adresse, kennwort };
   }
@@ -63,15 +66,18 @@ const Partitur = (() => {
     return (await anfrage(pfad, optionen)).json();
   }
 
-  /** Wartet, bis der Server antwortet (ein schlafender Hugging-Face-Space braucht 1–2 Minuten). */
+  /** Wartet, bis der Server antwortet (ein schlafender Server braucht beim ersten Mal bis zu 1–2 Minuten).
+   *  Die Abfrage wartet auf dem Server bis zu 20 s auf „bereit“ – solange sie offen ist, lädt Cloud Run
+   *  die Erkennung mit voller Kraft. */
   async function serverWecken(melde) {
     const { adresse } = server();
     if (!adresse) throw new Error("Bitte in den Einstellungen die Server-Adresse eintragen.");
     const ende = Date.now() + 240000;
     let versuche = 0;
     while (Date.now() < ende) {
+      const t0 = Date.now();
       try {
-        const a = await fetch(adresse + "/api/status", { cache: "no-store" });
+        const a = await fetch(adresse + "/api/status?warten=20", { cache: "no-store" });
         if (a.ok) {
           const s = await a.json();
           if (s.bereit) return s;
@@ -83,7 +89,8 @@ const Partitur = (() => {
         melde(versuche < 2 ? "Verbindung zum Server …" : "Server wird geweckt … (beim ersten Mal 1–2 Minuten)");
       }
       versuche++;
-      await new Promise((r) => setTimeout(r, 3000));
+      const rest = 3000 - (Date.now() - t0);         // ältere Server warten nicht: dann wie früher alle 3 s
+      if (rest > 0) await new Promise((r) => setTimeout(r, rest));
     }
     throw new Error("Der Server antwortet nicht. Bitte später noch einmal versuchen.");
   }
@@ -183,17 +190,24 @@ const Partitur = (() => {
       const verovioBereit = verovioLaden();
       let ergebnis = null;
       let aussetzer = 0;
+      let vorige = "";
       while (!ergebnis) {
-        await new Promise((r) => setTimeout(r, 2000));
+        // Der Server antwortet, sobald sich etwas tut (spätestens nach 20 s); ältere Server sofort – dann
+        // wie früher alle 2 s fragen.
+        const t0 = Date.now();
         let a;
         try {
-          a = await json("/api/auftrag/" + auftrag);
+          a = await json(`/api/auftrag/${auftrag}?warten=20`);
           aussetzer = 0;
         } catch (f) {
-          if (f.status || ++aussetzer > 15) throw f;   // Serverantwort (z. B. 404) oder 30 s kein Netz
+          if (f.status || ++aussetzer > 15) throw f;   // Serverantwort (z. B. 404) oder etwa 30 s kein Netz
           fortschritt("Verbindung unterbrochen – neuer Versuch …");
+          await new Promise((r) => setTimeout(r, 2000));
           continue;
         }
+        const stand = JSON.stringify([a.status, a.text, a.fortschritt]);
+        if (stand === vorige && Date.now() - t0 < 1000) await new Promise((r) => setTimeout(r, 2000));
+        vorige = stand;
         if (a.status === "fehler") throw new Error(a.text);
         if (a.status === "fertig") ergebnis = a.ergebnis;
         else fortschritt(a.text + (a.fortschritt ? ` (${Math.round(a.fortschritt * 100)} %)` : ""));
@@ -1151,7 +1165,10 @@ const Partitur = (() => {
 
   function serverFelderMerken() {
     try {
-      localStorage.setItem("server-adresse", $("#server-adresse").value.trim());
+      // nur eine eigene Adresse merken – die voreingestellte folgt so einem Umzug des Servers
+      const adresse = $("#server-adresse").value.trim().replace(/\/+$/, "");
+      if (adresse && adresse !== VOREINGESTELLT) localStorage.setItem("server-adresse", adresse);
+      else localStorage.removeItem("server-adresse");
       localStorage.setItem("server-kennwort", $("#server-kennwort").value);
     } catch (_) { /* egal */ }
   }

@@ -1,0 +1,115 @@
+# Baut den Server (Notenerkennung, Notensatz, Bibliothek) und bringt ihn zu Google Cloud Run.
+# Einmalig einrichten: Anleitung in server/GOOGLE_CLOUD.md – das Skript server/cloudrun_einrichten.sh
+# (in der Google Cloud Shell) legt bei Google alles an. Danach im GitHub-Repository unter
+# Settings → Secrets and variables → Actions:
+#   Variable GCP_PROJEKT        – Projekt-ID bei Google Cloud (gibt das Skript aus)
+#   Variable GCP_PROJEKTNUMMER  – Projektnummer, nur Ziffern (gibt das Skript aus)
+#   Variable GCP_REGION         – nur nötig, wenn nicht europe-west1 (Belgien)
+#   Secret   VEREIN_KENNWORT    – Kennwort, das die App für den Server braucht
+# Die Anmeldung bei Google braucht keinen gespeicherten Schlüssel (Workload Identity Federation):
+# Google vertraut nur Läufen aus dem Zweig main dieses Repositorys.
+name: Server zu Google Cloud Run
+
+on:
+  push:
+    branches: [main]
+    paths: ["server/**", "notenleser/notenleser.py", "notenleser/bildpruefung.py", "notenscanner/**", ".github/workflows/cloudrun.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write          # Anmeldung bei Google
+  actions: write           # danach die Handy-App mit der Server-Adresse neu bauen
+
+concurrency:
+  group: cloudrun
+  cancel-in-progress: false
+
+env:
+  PROJEKT: ${{ vars.GCP_PROJEKT }}
+  NUMMER: ${{ vars.GCP_PROJEKTNUMMER }}
+  REGION: ${{ vars.GCP_REGION || 'europe-west1' }}
+  DIENST: noten-scanner
+
+jobs:
+  bereitstellen:
+    runs-on: ubuntu-latest
+    if: ${{ vars.GCP_PROJEKT != '' && vars.GCP_PROJEKTNUMMER != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bei Google anmelden
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/${{ vars.GCP_PROJEKTNUMMER }}/locations/global/workloadIdentityPools/github/providers/github
+          service_account: noten-scanner-deploy@${{ vars.GCP_PROJEKT }}.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Server-Abbild bauen und hochladen
+        run: |
+          sh server/space_zusammenstellen.sh abbild
+          BILD="$REGION-docker.pkg.dev/$PROJEKT/noten-scanner/server:${GITHUB_SHA::12}"
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build -t "$BILD" abbild
+          docker push "$BILD"
+          echo "BILD=$BILD" >> "$GITHUB_ENV"
+
+      - name: Dienst bereitstellen
+        env:
+          VEREIN_KENNWORT: ${{ secrets.VEREIN_KENNWORT }}
+          APP_ADRESSE: https://${{ github.repository_owner }}.github.io
+        run: |
+          if [ -z "$VEREIN_KENNWORT" ]; then
+            echo "::error::Das Secret VEREIN_KENNWORT fehlt – ohne Kennwort nimmt der Server keine Aufträge an."
+            exit 1
+          fi
+          # Umgebung als Datei (JSON ist gültiges YAML): so stört kein Sonderzeichen im Kennwort
+          python3 - <<'PY'
+          import json, os
+          json.dump({"VEREIN_KENNWORT": os.environ["VEREIN_KENNWORT"], "BIBLIOTHEK_ORDNER": "/bibliothek",
+                     "ERLAUBTE_URSPRUENGE": os.environ["APP_ADRESSE"].lower()}, open("umgebung.yaml", "w"))
+          PY
+          # 2 CPUs und 4 GiB (eine Seite braucht bis zu 2 GB). Rechenzeit kostet nur während Anfragen
+          # (cpu-throttling), ohne Anfrage läuft keine Instanz. Höchstens eine Instanz, weil die Bibliothek
+          # als Ordner im Cloud-Storage-Eimer liegt; uid/gid: der Server läuft als Benutzer 1000.
+          gcloud run deploy "$DIENST" --image "$BILD" --region "$REGION" --project "$PROJEKT" \
+            --service-account "noten-scanner-server@$PROJEKT.iam.gserviceaccount.com" \
+            --allow-unauthenticated --cpu 2 --memory 4Gi --concurrency 20 --cpu-throttling \
+            --min-instances 0 --max-instances 1 --timeout 300 --cpu-boost --execution-environment gen2 \
+            --add-volume "name=bibliothek,type=cloud-storage,bucket=$PROJEKT-bibliothek,mount-options=uid=1000;gid=1000" \
+            --add-volume-mount "volume=bibliothek,mount-path=/bibliothek" \
+            --env-vars-file umgebung.yaml --quiet
+          rm -f umgebung.yaml
+
+      - name: Prüfen, ob der Server antwortet
+        run: |
+          # feste Adresse (Dienst-Projektnummer.Region.run.app); die zufällige nur zur Sicherheit
+          FEST="https://$DIENST-$NUMMER.$REGION.run.app"
+          ZUFALL=$(gcloud run services describe "$DIENST" --region "$REGION" --project "$PROJEKT" --format 'value(status.url)')
+          for _ in $(seq 1 20); do
+            for ADRESSE in "$FEST" "$ZUFALL"; do
+              if curl -fsS --max-time 40 "$ADRESSE/api/status?warten=25" -o status.json; then
+                cat status.json; echo
+                ZUSTAND=$(python3 -c 'import json; s = json.load(open("status.json")); print("fehler" if s.get("startfehler") else "bereit" if s.get("bereit") else "laedt")')
+                if [ "$ZUSTAND" = fehler ]; then
+                  echo "::error::Die Notenerkennung startet nicht (startfehler oben) – siehe Logs in der Google Cloud Console."
+                  exit 1
+                fi
+                if [ "$ZUSTAND" = bereit ]; then
+                  echo "URL=$ADRESSE" >> "$GITHUB_ENV"
+                  echo "Server bereit: $ADRESSE" >> "$GITHUB_STEP_SUMMARY"
+                  exit 0
+                fi
+                break
+              fi
+            done
+            sleep 5
+          done
+          echo "::error::Der Server wird nicht bereit – in der Google Cloud Console unter Cloud Run → noten-scanner → Logs nachsehen."
+          exit 1
+
+      - name: Handy-App mit dieser Server-Adresse neu bauen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f server="$URL"

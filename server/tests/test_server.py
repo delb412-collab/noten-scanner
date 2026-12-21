@@ -4,6 +4,7 @@ Taktbewertung, Seiten zusammenfügen, PDF. Die eigentliche Notenerkennung wird h
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import sys
 import time
@@ -215,10 +216,62 @@ def test_hf_ablage_mit_attrappe(tmp_path, monkeypatch):
         b.laden("../x")
 
 
-def test_im_internet_nie_ohne_kennwort(tmp_path, monkeypatch):
-    """Auf Hugging Face (SPACE_ID gesetzt) ohne Vereinskennwort: keine Aufträge, keine Bibliothek."""
+def test_bibliothek_heilt_sich_selbst(tmp_path, monkeypatch):
+    """Fehlt das Inhaltsverzeichnis, ist es beschädigt oder hat ein zweiter Server es überschrieben, kommen die
+    Stücke beim nächsten Öffnen wieder; gestrichen wird dabei nichts."""
+    import ablage
+    a = ablage.LokaleAblage(str(tmp_path))
+    ids = [a.speichern({"titel": f"Marsch {k}", "stimme": "Tenorhorn"}, f"<x>{k}</x>", [PNG, PNG]) for k in range(3)]
+    index = tmp_path / "index.json"
+    vorher = json.loads(index.read_text(encoding="utf-8"))
+
+    index.unlink()                                                      # verloren
+    assert json.loads((ablage.LokaleAblage(str(tmp_path)), index.read_text(encoding="utf-8"))[1]) == vorher
+    index.write_text('{"halb": {"titel"', encoding="utf-8")             # beschädigt: Rest bleibt zum Nachsehen da
+    b = ablage.LokaleAblage(str(tmp_path))
+    assert {m["titel"] for m in b.liste()} == {"Marsch 0", "Marsch 1", "Marsch 2"}
+    assert (tmp_path / "index.json.defekt").read_text(encoding="utf-8").startswith('{"halb"')
+    index.write_text(json.dumps({ids[0]: vorher[ids[0]]}), encoding="utf-8")   # von einem zweiten Server überschrieben
+    assert len(ablage.LokaleAblage(str(tmp_path)).liste()) == 3
+
+    (tmp_path / "stuecke" / "20260101-halb").mkdir()                    # nur halb gespeichert: kein Eintrag
+    os.remove(tmp_path / "stuecke" / ids[1] / "meta.json")              # älteres Stück ohne eigene Angaben
+    index.write_text(json.dumps({"20250101-weg": {"id": "20250101-weg", "titel": "Ordner fehlt"}}), encoding="utf-8")
+    c = ablage.LokaleAblage(str(tmp_path))
+    titel = {m["id"]: m["titel"] for m in c.liste()}
+    assert titel == {ids[0]: "Marsch 0", ids[1]: "Wiedergefunden " + ids[1], ids[2]: "Marsch 2", "20250101-weg": "Ordner fehlt"}
+    with pytest.raises(KeyError):                                       # Eintrag ohne Ordner: „nicht gefunden“, löschbar
+        c.laden("20250101-weg")
+    c.loeschen("20250101-weg")
+    assert len(c.liste()) == 3
+
+    # weniger Seiten als vorher: überzählige Bilder verschwinden, die übrigen sind die neuen
+    c.speichern({"titel": "Marsch 0"}, "<x>neu</x>", [PNG + b"neu"], ids[0])
+    assert c.laden(ids[0])[0]["bilder"] == 1 and c.seite(ids[0], 0) == PNG + b"neu"
+    with pytest.raises(KeyError):
+        c.seite(ids[0], 1)
+
+
+def test_bibliothek_ohne_umbenennen(tmp_path, monkeypatch):
+    """Im eingebundenen Google-Speicher kann das Umbenennen scheitern – gespeichert wird trotzdem."""
+    import ablage
+    a = ablage.LokaleAblage(str(tmp_path))
+
+    def kaputt(von, nach):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(ablage.os, "replace", kaputt)
+    sid = a.speichern({"titel": "Polka"}, "<x/>", None)
+    assert [m["titel"] for m in a.liste()] == ["Polka"] and a.laden(sid)[1] == "<x/>"
+    assert not (tmp_path / "index.json.tmp").exists()
+
+
+@pytest.mark.parametrize("merkmal", [("SPACE_ID", "verein/noten-scanner"), ("K_SERVICE", "noten-scanner")])
+def test_im_internet_nie_ohne_kennwort(tmp_path, monkeypatch, merkmal):
+    """Auf Hugging Face (SPACE_ID) oder Google Cloud Run (K_SERVICE) ohne Vereinskennwort: keine Aufträge,
+    keine Bibliothek."""
     monkeypatch.delenv("VEREIN_KENNWORT", raising=False)
-    monkeypatch.setenv("SPACE_ID", "verein/noten-scanner")
+    monkeypatch.setenv(*merkmal)
     monkeypatch.setenv("BIBLIOTHEK_ORDNER", str(tmp_path / "bibliothek"))
     import app as app_modul
     app_modul = importlib.reload(app_modul)
@@ -228,8 +281,44 @@ def test_im_internet_nie_ohne_kennwort(tmp_path, monkeypatch):
     assert c.get("/api/status").status_code == 200
     assert c.get("/api/bibliothek").status_code == 503
     assert c.post("/api/lesen", files=[("seiten", ("s.png", PNG, "image/png"))]).status_code == 503
-    monkeypatch.delenv("SPACE_ID")
+    monkeypatch.delenv(merkmal[0])
     importlib.reload(app_modul)
+
+
+def test_abfragen_warten_auf_neues(client, monkeypatch):
+    """Mit ?warten= antwortet der Server, sobald sich am Auftrag etwas ändert (bei Cloud Run rechnet die
+    Erkennung nur mit voller Kraft, solange eine Anfrage offen ist) – und nicht länger als nötig."""
+    import app as app_modul
+    import erkennung
+    weiter = __import__("threading").Event()
+    vorher = erkennung.stueck_lesen
+
+    def langsam(pfade, titel="", stimme="", melden=None):
+        melden("Seite 1 von 1 wird gelesen …", 0.0)
+        weiter.wait(5)
+        melden("Seite 1 von 1 wird gelesen …", 0.5)
+        weiter.clear()
+        weiter.wait(5)
+        return vorher(pfade, titel, stimme)
+
+    monkeypatch.setattr(erkennung, "stueck_lesen", langsam)
+    assert client.get("/api/status?warten=5").json()["bereit"] is True
+    aid = client.post("/api/lesen", headers=KOPF, files=[("seiten", ("s.png", PNG, "image/png"))]).json()["auftrag"]
+    for _ in range(100):                                 # bis der Auftrag läuft
+        if client.get(f"/api/auftrag/{aid}", headers=KOPF).json()["status"] == "laeuft":
+            break
+        time.sleep(0.02)
+    t0 = time.time()
+    a = client.get(f"/api/auftrag/{aid}?warten=0.6", headers=KOPF).json()
+    assert a["status"] == "laeuft" and a["fortschritt"] == 0.0 and 0.5 < time.time() - t0 < 2.0   # nichts Neues: wartet
+    __import__("threading").Timer(0.3, weiter.set).start()
+    t0 = time.time()
+    a = client.get(f"/api/auftrag/{aid}?warten=20", headers=KOPF).json()
+    assert a["fortschritt"] == 0.5 and time.time() - t0 < 3.0        # Neues: sofort zurück
+    __import__("threading").Timer(0.3, weiter.set).start()
+    a = client.get(f"/api/auftrag/{aid}?warten=20", headers=KOPF).json()
+    assert a["status"] == "fertig" and "ergebnis" in a
+    assert app_modul.LANG_WARTEN <= 30                    # unter den üblichen Zeitgrenzen von Proxys
 
 
 def test_seitengroesse_bildtyp_und_dateiname(client, monkeypatch):

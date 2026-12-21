@@ -1,8 +1,8 @@
 """Vereins-Bibliothek: Stücke (Metadaten, MusicXML, Seitenbilder) dauerhaft ablegen.
 
-LokaleAblage: Ordner auf der Platte (zum Testen, oder auf einem eigenen Rechner).
-HFAblage: privates Dataset-Repository bei Hugging Face (für den kostenlosen Space, dessen Platte
-bei jedem Neustart leer ist). Beide haben dieselbe Schnittstelle.
+LokaleAblage: ein Ordner – bei Google Cloud Run ein eingebundener Cloud-Storage-Eimer, sonst die Platte
+des eigenen Rechners. HFAblage: privates Dataset-Repository bei Hugging Face (für einen Space, dessen
+Platte bei jedem Neustart leer ist). Beide haben dieselbe Schnittstelle.
 """
 from __future__ import annotations
 
@@ -42,10 +42,17 @@ class Ablage:
 
 
 class LokaleAblage(Ablage):
+    """Ordner mit index.json (Inhaltsverzeichnis) und stuecke/<id>/ (Noten, Seitenbilder, meta.json).
+
+    Der Ordner kann ein eingebundener Google-Speicher sein (gcsfuse, bei Cloud Run). Jedes Stück trägt
+    seine Angaben deshalb noch einmal bei sich: Fehlt das Inhaltsverzeichnis, ist es beschädigt oder
+    hat ein zweiter Server es überschrieben, wird es beim Öffnen aus den Stücken ergänzt."""
+
     def __init__(self, ordner: str):
         self.ordner = ordner
         os.makedirs(os.path.join(ordner, "stuecke"), exist_ok=True)
         self.sperre = threading.Lock()
+        self._abgleichen()
 
     def _index_pfad(self):
         return os.path.join(self.ordner, "index.json")
@@ -58,19 +65,56 @@ class LokaleAblage(Ablage):
             return {}
 
     def _index_schreiben(self, index: dict):
+        inhalt = json.dumps(index, ensure_ascii=False, indent=1)
         tmp = self._index_pfad() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(index, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, self._index_pfad())
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(inhalt)
+            os.replace(tmp, self._index_pfad())
+        except OSError:                                 # gcsfuse: Umbenennen kann scheitern. Direkt schreiben ist
+            with open(self._index_pfad(), "w", encoding="utf-8") as f:     # dort sicher (neue Fassung erst am Ende)
+                f.write(inhalt)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+    def _abgleichen(self):
+        """Stücke, die im Inhaltsverzeichnis fehlen, wieder eintragen. Es wird nur ergänzt, nie gestrichen,
+        und nur die Ordnerliste angesehen (im Google-Speicher kostet jeder Zugriff Zeit)."""
+        try:
+            index, heil = self._index(), True
+        except ValueError:                              # beschädigt: beiseitelegen und neu aufbauen
+            index, heil = {}, False
+            with open(self._index_pfad(), "rb") as f, open(self._index_pfad() + ".defekt", "wb") as g:
+                g.write(f.read())
+        neu = dict(index)
+        for sid in sorted(os.listdir(os.path.join(self.ordner, "stuecke"))):
+            if sid in neu or not self._gueltig(sid):
+                continue
+            ordner = os.path.join(self.ordner, "stuecke", sid)
+            if not os.path.exists(os.path.join(ordner, "stueck.musicxml")):
+                continue                                # nur halb gespeichert oder halb gelöscht
+            try:
+                with open(os.path.join(ordner, "meta.json"), encoding="utf-8") as f:
+                    neu[sid] = {**json.load(f), "id": sid}
+            except (OSError, ValueError):
+                neu[sid] = {"titel": f"Wiedergefunden {sid}", "id": sid}
+        if neu != index or not heil:
+            self._index_schreiben(neu)
 
     def liste(self):
         return sorted(self._index().values(), key=lambda m: m.get("geaendert", ""), reverse=True)
 
     def laden(self, sid):
-        if not self._gueltig(sid) or sid not in self._index():
+        eintrag = self._index().get(sid) if self._gueltig(sid) else None
+        if eintrag is None:
             raise KeyError(sid)
-        with open(os.path.join(self.ordner, "stuecke", sid, "stueck.musicxml"), encoding="utf-8") as f:
-            return self._index()[sid], f.read()
+        try:
+            with open(os.path.join(self.ordner, "stuecke", sid, "stueck.musicxml"), encoding="utf-8") as f:
+                return eintrag, f.read()
+        except FileNotFoundError:
+            raise KeyError(sid)
 
     def seite(self, sid, k):
         if not self._gueltig(sid):
@@ -104,18 +148,21 @@ class LokaleAblage(Ablage):
                 with open(os.path.join(ordner, "takte.json"), "w", encoding="utf-8") as f:
                     json.dump(takte, f, ensure_ascii=False)
             alt = index.get(sid, {})
-            if seiten is not None:
-                for name in os.listdir(ordner):
-                    if name.startswith("seite_"):
-                        os.remove(os.path.join(ordner, name))
+            if seiten is not None:                      # erst die neuen Bilder schreiben, dann überzählige löschen
                 for k, daten in enumerate(seiten):
                     with open(os.path.join(ordner, f"seite_{k}.png"), "wb") as f:
                         f.write(daten)
+                behalten = {f"seite_{k}.png" for k in range(len(seiten))}
+                for name in os.listdir(ordner):
+                    if name.startswith("seite_") and name not in behalten:
+                        os.remove(os.path.join(ordner, name))
             eintrag = {**alt, **_meta_saeubern(meta), "id": sid,
                        "erstellt": alt.get("erstellt", time.strftime("%Y-%m-%d %H:%M")),
                        "geaendert": time.strftime("%Y-%m-%d %H:%M")}
             if seiten is not None:
                 eintrag["bilder"] = len(seiten)
+            with open(os.path.join(ordner, "meta.json"), "w", encoding="utf-8") as f:
+                json.dump(eintrag, f, ensure_ascii=False, indent=1)
             index[sid] = eintrag
             self._index_schreiben(index)
             return sid
@@ -126,9 +173,10 @@ class LokaleAblage(Ablage):
             if not self._gueltig(sid) or sid not in index:
                 raise KeyError(sid)
             ordner = os.path.join(self.ordner, "stuecke", sid)
-            for name in os.listdir(ordner):
-                os.remove(os.path.join(ordner, name))
-            os.rmdir(ordner)
+            if os.path.isdir(ordner):
+                for name in os.listdir(ordner):
+                    os.remove(os.path.join(ordner, name))
+                os.rmdir(ordner)
             del index[sid]
             self._index_schreiben(index)
 

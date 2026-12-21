@@ -6,6 +6,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      server:
+        description: "Adresse des Vereins-Servers (leer lassen = aus den Einstellungen)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -27,11 +32,26 @@ jobs:
       - run: pip install pillow
       - name: App bauen (mit der Adresse des Vereins-Servers, falls eingerichtet)
         env:
+          SERVER_EINGABE: ${{ inputs.server }}
+          GCP_PROJEKTNUMMER: ${{ vars.GCP_PROJEKTNUMMER }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
           HF_SPACE: ${{ vars.HF_SPACE }}
         run: |
-          if [ -n "$HF_SPACE" ]; then
-            export SERVER_ADRESSE="https://$(echo "$HF_SPACE" | tr '/_.' '---' | tr 'A-Z' 'a-z').hf.space"
+          # Vorrang: Adresse beim Start von Hand (oder vom Ablauf „Server zu Google Cloud Run“),
+          # dann Google Cloud Run (feste Adresse aus Projektnummer und Region), dann Hugging Face
+          if [ -n "$SERVER_EINGABE" ]; then
+            if ! echo "$SERVER_EINGABE" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$'; then
+              echo "::error::Keine gültige Server-Adresse: $SERVER_EINGABE"
+              exit 1
+            fi
+            export SERVER_ADRESSE="${SERVER_EINGABE%/}"
+          elif [ -n "$GCP_PROJEKTNUMMER" ]; then
+            export SERVER_ADRESSE="https://noten-scanner-$GCP_PROJEKTNUMMER.${GCP_REGION:-europe-west1}.run.app"
+          elif [ -n "$HF_SPACE" ]; then
+            SERVER_ADRESSE="https://$(echo "$HF_SPACE" | tr '/_.' '---' | tr '[:upper:]' '[:lower:]').hf.space"
+            export SERVER_ADRESSE
           fi
+          echo "Server-Adresse der App: ${SERVER_ADRESSE:-keine}"
           python app/bauen.py
       - uses: actions/upload-pages-artifact@v3
         with:

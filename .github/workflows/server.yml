@@ -3,6 +3,8 @@
 #   Secret   HF_TOKEN         – Zugriffsschlüssel von Hugging Face (Rolle „Write“)
 #   Secret   VEREIN_KENNWORT  – Kennwort, das die App für den Server braucht
 #   Variable HF_SPACE         – Name des Space, z. B. „meinname/noten-scanner“
+# Hinweis: Docker-Spaces gibt es bei Hugging Face nur noch mit Bezahl-Abo. Ist Google Cloud Run
+# eingerichtet (Variable GCP_PROJEKT, siehe cloudrun.yml), läuft dieser Ablauf nicht mehr.
 name: Server zu Hugging Face
 
 on:
@@ -14,7 +16,7 @@ on:
 jobs:
   hochladen:
     runs-on: ubuntu-latest
-    if: ${{ vars.HF_SPACE != '' }}
+    if: ${{ vars.HF_SPACE != '' && vars.GCP_PROJEKT == '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -1,8 +1,9 @@
 """Noten-Scanner Server: Notenerkennung, PDF-Satz und Vereins-Bibliothek.
 
 Start lokal:   uvicorn app:app --port 7860
-Umgebung:      VEREIN_KENNWORT (Pflicht im Internet), BIBLIOTHEK_REPO + HF_TOKEN (Bibliothek bei
-               Hugging Face, sonst Ordner ./bibliothek), ERLAUBTE_URSPRUENGE (CORS, Standard "*")
+Umgebung:      VEREIN_KENNWORT (Pflicht im Internet), BIBLIOTHEK_ORDNER (Standard ./bibliothek; bei
+               Google Cloud Run ein eingebundener Cloud-Storage-Eimer), BIBLIOTHEK_REPO + HF_TOKEN
+               (Bibliothek bei Hugging Face), ERLAUBTE_URSPRUENGE (CORS, Standard "*")
 """
 from __future__ import annotations
 
@@ -37,7 +38,9 @@ app.add_middleware(CORSMiddleware,
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["Content-Disposition"])
 
 
-IM_INTERNET = bool(os.environ.get("SPACE_ID"))   # Hugging Face setzt SPACE_ID in jedem Space
+# Hugging Face setzt SPACE_ID in jedem Space, Google Cloud Run K_SERVICE in jedem Dienst
+IM_INTERNET = bool(os.environ.get("SPACE_ID") or os.environ.get("K_SERVICE"))
+LANG_WARTEN = 25                            # Sekunden, die eine Abfrage höchstens auf Neues wartet
 
 
 def pruefen(request: Request):
@@ -64,6 +67,8 @@ class Auftraege:
 
     def _aufwaermen(self):
         """Modelle laden, damit der erste echte Auftrag nicht doppelt so lange dauert."""
+        if os.environ.get("OHNE_AUFWAERMEN"):           # Tests: kein Laden der Modelle im Hintergrund
+            return
         import erkennung
         probe = os.path.join(HIER, "aufwaermen.png")
         if os.path.exists(probe):
@@ -179,7 +184,11 @@ async def _seiten_lesen(seiten: list[UploadFile], nur_png: bool = False) -> list
 # Schnittstelle
 # ------------------------------------------------------------------------------------------------
 @app.get("/api/status")
-def status():
+def status(warten: float = 0):
+    """warten: bis zu so viele Sekunden auf „bereit“ warten. Solange eine Anfrage offen ist, rechnet Cloud Run
+    mit voller Rechenleistung – so lädt die Erkennung beim Start nicht gedrosselt."""
+    if warten > 0:
+        AUFTRAEGE.bereit.wait(timeout=min(warten, LANG_WARTEN))
     return {"version": VERSION, "bereit": AUFTRAEGE.bereit.is_set(), "startfehler": AUFTRAEGE.startfehler,
             "kennwort": bool(KENNWORT)}
 
@@ -199,10 +208,20 @@ async def lesen(request: Request, seiten: list[UploadFile] = File(...), titel: s
 
 
 @app.get("/api/auftrag/{aid}")
-def auftrag(aid: str, request: Request):
+def auftrag(aid: str, request: Request, warten: float = 0):
+    """warten: bis zu so viele Sekunden warten, bis sich am Auftrag etwas ändert (Fortschritt, fertig).
+    Die App fragt so ohne Pause nach; bei Cloud Run läuft die Erkennung nur mit voller Kraft, solange
+    eine Anfrage offen ist."""
     pruefen(request)
     try:
-        return AUFTRAEGE.info(aid)
+        info = AUFTRAEGE.info(aid)
+        ende = time.time() + min(max(warten, 0), LANG_WARTEN)
+        while info["status"] in ("wartet", "laeuft") and time.time() < ende:
+            time.sleep(0.25)
+            neu = AUFTRAEGE.info(aid)
+            if neu != info:
+                return neu
+        return info
     except KeyError:
         raise HTTPException(404, "Auftrag nicht gefunden (abgelaufen oder Server neu gestartet)")
 
