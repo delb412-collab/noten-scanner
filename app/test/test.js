@@ -4,7 +4,7 @@
 // Statt Pyodide rechnet hier über den Testserver das echte Python-Programm (worker-test.js).
 const { chromium, devices } = require("playwright");
 const fs = require("fs");
-const BASIS = "http://127.0.0.1:8765/";
+const BASIS = process.argv[2] || "http://127.0.0.1:8765/";
 const path = require("path");
 const HIER = __dirname;
 const TESTWORKER = fs.readFileSync(path.join(HIER, "worker-test.js"), "utf8");
@@ -159,5 +159,6 @@ async function warteBisFertig(seite, anzahl, ms = 240000) {
   } finally {
     await browser.close();
     console.log(ergebnis.join("\n"));
+    if (!ergebnis.length || ergebnis.some((z) => /^(FEHLER|JS-FEHLER|ABBRUCH)/.test(z))) process.exitCode = 1;
   }
 })();

@@ -111,7 +111,7 @@ const pruefen = (ok, meldung) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  "
       protokoll: [], vorschlag } });
     let naechste = null, gesendet = null;
     await s.route(SERVER + "/api/**", async (route) => {
-      const url = route.request().url();
+      const url = route.request().url().split("?")[0];        // die App hängt ?warten=20 an
       const json = (o) => route.fulfill({ contentType: "application/json", headers: { "Access-Control-Allow-Origin": "*" }, body: JSON.stringify(o) });
       if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" } });
       if (url.endsWith("/api/status")) return json({ bereit: true });
@@ -159,5 +159,6 @@ const pruefen = (ok, meldung) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  "
   } finally {
     await browser.close();
     console.log(ergebnis.join("\n"));
+    if (!ergebnis.length || ergebnis.some((z) => /^(FEHLER|JS-FEHLER|ABBRUCH)/.test(z))) process.exitCode = 1;
   }
 })();

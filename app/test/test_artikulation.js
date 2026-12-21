@@ -94,5 +94,6 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
   } finally {
     await browser.close();
     console.log(ergebnis.join("\n"));
+    if (!ergebnis.length || ergebnis.some((z) => /^(FEHLER|JS-FEHLER|ABBRUCH)/.test(z))) process.exitCode = 1;
   }
 })();
