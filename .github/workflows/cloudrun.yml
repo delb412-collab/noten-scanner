@@ -13,7 +13,7 @@ name: Server zu Google Cloud Run
 on:
   push:
     branches: [main]
-    paths: ["server/**", "notenleser/notenleser.py", "notenleser/bildpruefung.py", "notenscanner/**", ".github/workflows/cloudrun.yml"]
+    paths: ["server/**", "notenleser/notenleser.py", "notenleser/bildpruefung.py", "notenleser/kerne.py", "notenscanner/**", ".github/workflows/cloudrun.yml"]
   workflow_dispatch:
 
 permissions:
@@ -68,7 +68,10 @@ jobs:
           python3 - <<'PY'
           import json, os
           json.dump({"VEREIN_KENNWORT": os.environ["VEREIN_KENNWORT"], "BIBLIOTHEK_ORDNER": "/bibliothek",
-                     "ERLAUBTE_URSPRUENGE": os.environ["APP_ADRESSE"].lower()}, open("umgebung.yaml", "w"))
+                     "ERLAUBTE_URSPRUENGE": os.environ["APP_ADRESSE"].lower(),
+                     # damit hält sich der Server während einer Erkennung selbst wach (app.py, _wachhalten)
+                     "EIGENE_ADRESSE": "https://{DIENST}-{NUMMER}.{REGION}.run.app".format(**os.environ)},
+                    open("umgebung.yaml", "w"))
           PY
           # 2 CPUs und 4 GiB (eine Seite braucht bis zu 2 GB). Rechenzeit kostet nur während Anfragen
           # (cpu-throttling), ohne Anfrage läuft keine Instanz. Höchstens eine Instanz, weil die Bibliothek

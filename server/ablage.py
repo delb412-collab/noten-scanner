@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 
+ERGEBNIS_AUFHEBEN = 3 * 24 * 3600           # fertige Erkennungen, die noch nicht abgeholt sind: 3 Tage
 ERLAUBTE_FELDER = ("titel", "stimme", "instrument", "komponist", "notiz", "seiten", "unsicher", "korrigiert")
 
 
@@ -31,6 +32,11 @@ class Ablage:
                   takte: list | None = None) -> str: ...
     def loeschen(self, sid: str) -> None: ...
     def takte(self, sid: str) -> list: ...
+
+    # Fertige Erkennungen, bis die App sie abholt. Zugabe: Ohne diese Ablage gibt es sie nur im Speicher des Servers.
+    def ergebnis_merken(self, aid: str, ergebnis: dict) -> None: ...
+    def ergebnis_holen(self, aid: str) -> dict | None: ...
+    def ergebnis_vergessen(self, aid: str) -> None: ...
 
     @staticmethod
     def _neue_id() -> str:
@@ -179,6 +185,34 @@ class LokaleAblage(Ablage):
                 os.rmdir(ordner)
             del index[sid]
             self._index_schreiben(index)
+
+    def _ergebnis_pfad(self, aid):
+        return os.path.join(self.ordner, "auftraege", aid + ".json") if self._gueltig(aid) else None
+
+    def ergebnis_merken(self, aid, ergebnis):
+        pfad = self._ergebnis_pfad(aid)
+        if pfad is None:
+            return
+        os.makedirs(os.path.dirname(pfad), exist_ok=True)
+        with open(pfad, "w", encoding="utf-8") as f:
+            json.dump(ergebnis, f, ensure_ascii=False)
+        for name in os.listdir(os.path.dirname(pfad)):              # nie abgeholte Ergebnisse
+            alt = os.path.join(os.path.dirname(pfad), name)
+            if time.time() - os.path.getmtime(alt) > ERGEBNIS_AUFHEBEN:
+                os.remove(alt)
+
+    def ergebnis_holen(self, aid):
+        try:
+            with open(self._ergebnis_pfad(aid) or "", encoding="utf-8") as f:
+                return json.load(f)
+        except (FileNotFoundError, ValueError):                     # ValueError: nur halb geschrieben
+            return None
+
+    def ergebnis_vergessen(self, aid):
+        try:
+            os.remove(self._ergebnis_pfad(aid) or "")
+        except FileNotFoundError:
+            pass
 
 
 class HFAblage(Ablage):

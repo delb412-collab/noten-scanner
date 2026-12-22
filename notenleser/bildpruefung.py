@@ -10,6 +10,7 @@ import re, sys
 import cv2, numpy as np
 import xml.etree.ElementTree as ET
 sys.path.insert(0, __import__('os').path.join(__import__('os').path.dirname(__import__('os').path.abspath(__file__)), '..'))
+import kerne  # noqa: F401 – Einstellungen für onnxruntime, bevor rapidocr es lädt
 from notenscanner.verarbeitung import notenlinien_masse
 from notenscanner.linien import notensysteme_finden
 

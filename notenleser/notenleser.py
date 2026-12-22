@@ -19,6 +19,8 @@ from fractions import Fraction
 import numpy as np
 import xml.etree.ElementTree as ET
 
+import kerne
+kerne.einstellen()                                    # vor homr: es legt die Rechen-Fäden beim Laden der Modelle fest
 from homr.main import ProcessingConfig, detect_staffs_in_image
 from homr.system_repair import repair_systems
 from homr.staff_parsing import parse_staffs
@@ -43,6 +45,12 @@ def _softmax(v):
 def _top(p, inv, k):
     idx = np.argsort(p)[::-1][:k]
     return [(inv[int(i)], float(p[i])) for i in idx]
+
+
+def zwischenstand(text, anteil):
+    """Weitergeben, wie weit die Seite ist (anteil 0–1). Wer zuhört, darf hier mit einer Ausnahme abbrechen."""
+    if ZUSTAND.get("melden"):
+        ZUSTAND["melden"](text, anteil)
 
 
 def protokoll(text):
@@ -1041,6 +1049,9 @@ def hoeflichkeit_am_zeilenende(symbole):
 
 
 def _neue_predict(self, image):
+    nr = ZUSTAND.get("zeile", 0) + 1
+    alle = max(nr, ZUSTAND.get("zeilen_gesamt", 0))
+    zwischenstand(f"Zeile {nr} von {alle} wird gelesen …", BIS_SUCHEN + (BIS_LESEN - BIS_SUCHEN) * (nr - 1) / alle)
     x = s2s._transform(image=image)
     start_token = np.array([[1]], dtype=np.int64)
     nonote_token = np.array([[0]], dtype=np.int64)
@@ -1085,9 +1096,16 @@ s2s.Staff2Score.predict = _neue_predict
 # ----------------------------------------------------------------------------------------------
 # Seite lesen
 # ----------------------------------------------------------------------------------------------
-def erkennen(bildpfad, schluessel_vorgabe=True, reparatur=True):
-    """Liest eine (bereinigte) Notenseite. Ergebnis: Stimmen als Zeichenlisten."""
+# Anteil an der Rechenzeit einer Seite, der nach dem jeweiligen Abschnitt geschafft ist (gemessen, 2 Kerne)
+BIS_SUCHEN, BIS_LESEN, BIS_PRUEFEN = 0.4, 0.7, 0.75
+
+
+def erkennen(bildpfad, schluessel_vorgabe=True, reparatur=True, melden=None):
+    """Liest eine (bereinigte) Notenseite. Ergebnis: Stimmen als Zeichenlisten.
+    melden(text, anteil) wird bei jedem Zwischenstand aufgerufen, auch noch in als_musicxml."""
     import os
+    ZUSTAND.update(melden=melden, zeilen_gesamt=0)
+    zwischenstand("Notenzeilen werden gesucht …", 0.0)
     ZUSTAND.update(schluessel=None, aktiv=schluessel_vorgabe, protokoll=[], reparatur=reparatur, zeile=0,
                    taktdauern=Counter(), auftakte=set(), vorige_zeile_ende="", soll_zuletzt=None,
                    zeilen_soll={}, achtelpausen=[], mehrtakt_cache={}, seite=None, zeile_zu_seite=None, faulenzer=[], kopf={},
@@ -1106,6 +1124,7 @@ def erkennen(bildpfad, schluessel_vorgabe=True, reparatur=True):
     multi_staffs, image, debug, title_future, _, to_input_image = detect_staffs_in_image(bildpfad, config)
     ZUSTAND["zu_eingabe"] = to_input_image
     multi_staffs = repair_systems(debug, multi_staffs)
+    ZUSTAND["zeilen_gesamt"] = sum(len(m.staffs) for m in multi_staffs)
     tconfig = Config()
     tconfig.use_gpu_inference = False
     tconfig.use_coreml_encoder = False
@@ -1118,6 +1137,7 @@ def erkennen(bildpfad, schluessel_vorgabe=True, reparatur=True):
                             p1=to_input_image((1000.0, 1000.0)))
     if not reparatur:
         return stimmen
+    zwischenstand("Noten werden geprüft …", BIS_LESEN)
     # Tonartwechsel je Zeile nachziehen
     neue = []
     for stimme in stimmen:
@@ -2477,6 +2497,7 @@ def taktarten_ordnen(teil):
 def als_musicxml(stimmen, titel="", leere_weg=True, bild=None):
     """MusicXML aus den gelesenen Stimmen. (bild wird nicht mehr gebraucht – Mehrtaktpausen werden
     schon beim Lesen am Bild geprüft; der Parameter bleibt für ältere Aufrufer.)"""
+    zwischenstand("Texte und Zeichen werden gelesen …", BIS_PRUEFEN)
     wurzel = generate_xml(XmlGeneratorArguments(), stimmen, titel)
     wurzel = wiederholungen_richten(wurzel)
     if leere_weg:

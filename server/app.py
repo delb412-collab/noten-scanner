@@ -3,19 +3,23 @@
 Start lokal:   uvicorn app:app --port 7860
 Umgebung:      VEREIN_KENNWORT (Pflicht im Internet), BIBLIOTHEK_ORDNER (Standard ./bibliothek; bei
                Google Cloud Run ein eingebundener Cloud-Storage-Eimer), BIBLIOTHEK_REPO + HF_TOKEN
-               (Bibliothek bei Hugging Face), ERLAUBTE_URSPRUENGE (CORS, Standard "*")
+               (Bibliothek bei Hugging Face), ERLAUBTE_URSPRUENGE (CORS, Standard "*"), EIGENE_ADRESSE
+               (öffentliche Adresse dieses Servers; nur bei Cloud Run nötig, siehe Auftraege._wachhalten)
 """
 from __future__ import annotations
 
 import hmac
 import os
 import queue
-import urllib.parse
+import re
+import secrets
 import shutil
 import tempfile
 import threading
 import time
 import traceback
+import urllib.parse
+import urllib.request
 import uuid
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -25,8 +29,8 @@ from pydantic import BaseModel
 
 import ablage as ablage_modul
 
-VERSION = "1.0.0"
-KENNWORT = os.environ.get("VEREIN_KENNWORT", "")
+VERSION = "1.1.0"
+KENNWORT = os.environ.get("VEREIN_KENNWORT", "").strip()    # ein mitkopiertes Zeilenende gehört nicht dazu
 MAX_SEITEN = 12
 MAX_BYTES = 20 * 1024 * 1024
 AUFBEWAHRUNG = 6 * 3600                     # Aufträge (und ihre Seitenbilder) 6 Stunden behalten
@@ -41,6 +45,10 @@ app.add_middleware(CORSMiddleware,
 # Hugging Face setzt SPACE_ID in jedem Space, Google Cloud Run K_SERVICE in jedem Dienst
 IM_INTERNET = bool(os.environ.get("SPACE_ID") or os.environ.get("K_SERVICE"))
 LANG_WARTEN = 25                            # Sekunden, die eine Abfrage höchstens auf Neues wartet
+EIGENE_ADRESSE = os.environ.get("EIGENE_ADRESSE", "").strip().rstrip("/")
+WACH_SCHLUESSEL = secrets.token_urlsafe(24)  # nur dieser Server kennt ihn: Fremde können ihn nicht wach halten
+WACH_ANFRAGE = 20                           # Sekunden je Anfrage an sich selbst
+WACH_HOECHSTENS = 600                       # so lange nach dem letzten Fortschritt (eine Zeile dauert etwa 1 s)
 
 
 def pruefen(request: Request):
@@ -48,14 +56,20 @@ def pruefen(request: Request):
         if IM_INTERNET:                             # nie offen im Internet: lieber gar nicht arbeiten
             raise HTTPException(503, "Auf dem Server ist kein Vereinskennwort (VEREIN_KENNWORT) eingerichtet")
         return
+    # Die App schickt das Kennwort prozentkodiert: „€“ oder „’“ lassen sich in einer Kopfzeile sonst nicht übertragen
     gegeben = request.headers.get("x-kennwort", "")
-    if not hmac.compare_digest(gegeben.encode("utf-8"), KENNWORT.encode("utf-8")):
+    if not any(hmac.compare_digest(wert.strip().encode("utf-8"), KENNWORT.encode("utf-8"))
+               for wert in (gegeben, urllib.parse.unquote(gegeben))):
         raise HTTPException(401, "Falsches Vereinskennwort")
 
 
 # ------------------------------------------------------------------------------------------------
 # Aufträge: Die Erkennung läuft nacheinander in einem Hintergrund-Thread (sie braucht viel Speicher)
 # ------------------------------------------------------------------------------------------------
+class Abgebrochen(BaseException):
+    """Der Nutzer hat die Erkennung verworfen. (BaseException: kein „except Exception“ unterwegs fängt sie ab.)"""
+
+
 class Auftraege:
     def __init__(self):
         self.liste: dict[str, dict] = {}
@@ -63,6 +77,8 @@ class Auftraege:
         self.bereit = threading.Event()
         self.startfehler = ""
         self.sperre = threading.Lock()
+        self.bewegung = time.time()                     # wann sich zuletzt an einem Auftrag etwas getan hat
+        self.waechter: set[int] = set()
         threading.Thread(target=self._arbeiter, daemon=True).start()
 
     def _aufwaermen(self):
@@ -83,58 +99,130 @@ class Auftraege:
         self.bereit.set()
         while True:
             aid = self.schlange.get()
-            a = self.liste.get(aid)
-            if a is None:
-                continue
-            a["status"] = "laeuft"
+            with self.sperre:
+                a = self.liste.get(aid)
+                if a is None:                           # inzwischen verworfen
+                    continue
+                a["status"] = "laeuft"
             try:
-                import erkennung
-
-                def melden(text, anteil):
-                    a["text"], a["fortschritt"] = text, round(anteil, 3)
-                a["ergebnis"] = erkennung.stueck_lesen(a["seiten"], a["titel"], a["stimme"], melden)
+                a["ergebnis"] = self._lesen(a)
+                self._dauerhaft("merken", aid, a["ergebnis"])   # vor „fertig“: danach rechnet Cloud Run gedrosselt
                 a["status"], a["text"], a["fortschritt"] = "fertig", "Fertig", 1.0
+            except Abgebrochen:
+                with self.sperre:
+                    self._weg(aid)
             except Exception as fehler:
                 traceback.print_exc()
                 a["status"], a["text"] = "fehler", f"Die Erkennung ist fehlgeschlagen: {fehler}"
             finally:
-                a["fertig_um"] = time.time()
+                a["fertig_um"] = self.bewegung = time.time()
             self._aufraeumen()
+
+    def _lesen(self, a: dict) -> dict:
+        import erkennung
+
+        def melden(text, anteil):
+            if a.get("abbrechen"):
+                raise Abgebrochen
+            a["text"], a["fortschritt"], self.bewegung = text, round(anteil, 3), time.time()
+        return erkennung.stueck_lesen(a["seiten"], a["titel"], a["stimme"], melden)
+
+    def _dauerhaft(self, was: str, *angaben):
+        """Fertige Ergebnisse in der Bibliothek zwischenlagern (merken, holen, vergessen): Holt die App sie erst
+        später ab, ist dieser Server vielleicht schon aus. Nur eine Zugabe – es darf nichts daran scheitern."""
+        try:
+            return getattr(ablage(), "ergebnis_" + was)(*angaben)
+        except Exception:
+            traceback.print_exc()
+            return None
+
+    def _weg(self, aid: str):
+        """Auftrag und seine Seitenbilder löschen (self.sperre halten)."""
+        a = self.liste.pop(aid, None)
+        if a is not None:
+            shutil.rmtree(a["ordner"], ignore_errors=True)
 
     def _aufraeumen(self):
         jetzt = time.time()
         with self.sperre:
             for aid, a in list(self.liste.items()):
                 if a.get("fertig_um") and jetzt - a["fertig_um"] > AUFBEWAHRUNG:
-                    shutil.rmtree(a["ordner"], ignore_errors=True)
-                    del self.liste[aid]
+                    self._weg(aid)
 
-    def neu(self, seiten: list[bytes], titel: str, stimme: str) -> str:
-        aid = uuid.uuid4().hex[:12]
-        ordner = tempfile.mkdtemp(prefix=f"auftrag-{aid}-")
-        pfade = []
-        for k, daten in enumerate(seiten):
-            pfad = os.path.join(ordner, f"seite_{k}.png")
-            with open(pfad, "wb") as f:
-                f.write(daten)
-            pfade.append(pfad)
+    def neu(self, seiten: list[bytes], titel: str, stimme: str, aid: str = "") -> str:
+        """aid: Kennung von der App. Schickt sie denselben Auftrag noch einmal (die Antwort ging unterwegs
+        verloren), wird er trotzdem nur einmal gelesen."""
+        aid = aid or uuid.uuid4().hex[:12]
         with self.sperre:
-            self.liste[aid] = {"id": aid, "status": "wartet", "text": "Wartet …", "fortschritt": 0.0,
-                               "seiten": pfade, "ordner": ordner, "titel": titel, "stimme": stimme,
-                               "erstellt": time.time()}
-        self.schlange.put(aid)
+            if aid not in self.liste:
+                ordner = tempfile.mkdtemp(prefix=f"auftrag-{aid}-")
+                pfade = []
+                for k, daten in enumerate(seiten):
+                    pfad = os.path.join(ordner, f"seite_{k}.png")
+                    with open(pfad, "wb") as f:
+                        f.write(daten)
+                    pfade.append(pfad)
+                self.bewegung = time.time()
+                self.liste[aid] = {"id": aid, "status": "wartet", "text": "Wartet …", "fortschritt": 0.0,
+                                   "seiten": pfade, "ordner": ordner, "titel": titel, "stimme": stimme,
+                                   "erstellt": self.bewegung}
+                self.schlange.put(aid)
+            if EIGENE_ADRESSE:
+                for versatz in {0, WACH_ANFRAGE // 2} - self.waechter:
+                    self.waechter.add(versatz)
+                    threading.Thread(target=self._wachhalten, args=(versatz,), daemon=True).start()
         return aid
+
+    def _offen(self) -> bool:
+        """Wartet oder läuft ein Auftrag, an dem sich in letzter Zeit etwas getan hat? (self.sperre halten)"""
+        return (time.time() - self.bewegung < WACH_HOECHSTENS
+                and any(a["status"] in ("wartet", "laeuft") for a in self.liste.values()))
+
+    def offen(self) -> bool:
+        with self.sperre:
+            return self._offen()
+
+    def _wachhalten(self, versatz: int):
+        """Cloud Run rechnet nur mit voller Kraft, solange eine Anfrage offen ist. Legt der Musiker das Handy weg,
+        fragt niemand mehr nach – deshalb hält der Server während der Erkennung selbst eine Anfrage an sich offen.
+        Zwei solche Fäden laufen versetzt, damit zwischen zwei Anfragen keine Lücke entsteht. Schluss ist, sobald
+        nichts mehr läuft oder ein Auftrag hängt (WACH_HOECHSTENS) – sonst würde das Rechenzeit kosten."""
+        time.sleep(versatz)
+        while True:
+            with self.sperre:
+                if not self._offen():
+                    self.waechter.discard(versatz)
+                    return
+            try:
+                anfrage = urllib.request.Request(f"{EIGENE_ADRESSE}/api/wach?warten={WACH_ANFRAGE}",
+                                                 headers={"X-Wach": WACH_SCHLUESSEL})
+                urllib.request.urlopen(anfrage, timeout=WACH_ANFRAGE + 30).close()
+            except Exception:                           # nicht erreichbar oder abgewiesen: gleich noch einmal
+                time.sleep(5)
+
+    def abbrechen(self, aid: str):
+        """Verworfen: Was wartet, fällt gleich weg; was läuft, hört beim nächsten Zwischenstand auf."""
+        with self.sperre:
+            a = self.liste.get(aid)
+            if a is not None:
+                a["abbrechen"] = True
+                if a["status"] != "laeuft":
+                    self._weg(aid)
+        self._dauerhaft("vergessen", aid)
 
     def info(self, aid: str) -> dict:
         a = self.liste.get(aid)
-        if a is None:
-            raise KeyError(aid)
+        if a is None:                                   # vielleicht vor einem Neustart des Servers fertig geworden
+            ergebnis = self._dauerhaft("holen", aid)
+            if ergebnis is None:
+                raise KeyError(aid)
+            return {"id": aid, "status": "fertig", "text": "Fertig", "fortschritt": 1.0, "ergebnis": ergebnis}
         antwort = {k: a[k] for k in ("id", "status", "text", "fortschritt")}
         if a["status"] == "wartet":
             with self.sperre:
                 alle = list(self.liste.values())
             vor = sum(1 for b in alle if b["status"] in ("wartet", "laeuft") and b["erstellt"] < a["erstellt"])
-            antwort["text"] = "Wartet …" if vor == 0 else f"Wartet ({vor} Auftrag/Aufträge vorher)"
+            antwort["text"] = "Wartet …" if vor == 0 else f"Wartet ({vor} {'Auftrag' if vor == 1 else 'Aufträge'} vorher)"
             if not self.bereit.is_set():
                 antwort["text"] = "Server startet, Erkennung wird geladen …"
         if a["status"] == "fertig":
@@ -199,11 +287,26 @@ def anmelden(request: Request):
     return {"ok": True}
 
 
+@app.get("/api/wach")
+def wach(request: Request, warten: float = 0):
+    """Nur für den Server selbst (siehe Auftraege._wachhalten): bleibt offen, solange die Erkennung läuft."""
+    if not hmac.compare_digest(request.headers.get("x-wach", "").encode("utf-8"), WACH_SCHLUESSEL.encode("utf-8")):
+        raise HTTPException(404)
+    ende = time.time() + min(max(warten, 0), LANG_WARTEN)
+    while AUFTRAEGE.offen() and time.time() < ende:
+        time.sleep(0.25)
+    return {"offen": AUFTRAEGE.offen()}
+
+
 @app.post("/api/lesen")
-async def lesen(request: Request, seiten: list[UploadFile] = File(...), titel: str = Form(""), stimme: str = Form("")):
+async def lesen(request: Request, seiten: list[UploadFile] = File(...), titel: str = Form(""), stimme: str = Form(""),
+                auftrag: str = Form("")):
+    """auftrag: von der App vergebene Kennung (12 bis 32 Zeichen 0–9, a–f), siehe Auftraege.neu."""
     pruefen(request)
+    if auftrag and not re.fullmatch("[0-9a-f]{12,32}", auftrag):
+        raise HTTPException(400, "Ungültige Auftragsnummer")
     daten = await _seiten_lesen(seiten)
-    aid = AUFTRAEGE.neu(daten, titel[:200], stimme[:200])
+    aid = AUFTRAEGE.neu(daten, titel[:200], stimme[:200], auftrag)
     return {"auftrag": aid}
 
 
@@ -224,6 +327,13 @@ def auftrag(aid: str, request: Request, warten: float = 0):
         return info
     except KeyError:
         raise HTTPException(404, "Auftrag nicht gefunden (abgelaufen oder Server neu gestartet)")
+
+
+@app.delete("/api/auftrag/{aid}")
+def auftrag_abbrechen(aid: str, request: Request):
+    pruefen(request)
+    AUFTRAEGE.abbrechen(aid)
+    return {"ok": True}
 
 
 @app.get("/api/auftrag/{aid}/seite/{k}")

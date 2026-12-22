@@ -11,13 +11,13 @@ WORKDIR /home/user/app
 
 COPY requirements.txt .
 # Modelle der Notenerkennung (ca. 150 MB) schon beim Bauen laden, damit der Start schnell geht
-RUN pip install --no-cache-dir -r requirements.txt && homr --init \
- && python -c "from rapidocr import RapidOCR; RapidOCR()"
-# (die Texterkennung für Pausenzahlen lädt ihre Modelle sonst erst zur Laufzeit – dann ohne Schreibrecht)
+# (die Modelle der Texterkennung bringt das Paket rapidocr selbst mit)
+RUN pip install --no-cache-dir -r requirements.txt && homr --init
 
 COPY --chown=user . .
 USER user
-ENV HOME=/home/user PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2
+# ORT_DISABLE_TELEMETRY: onnxruntime schickt sonst Nutzungsdaten an Microsoft
+ENV HOME=/home/user PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2 ORT_DISABLE_TELEMETRY=1
 EXPOSE 7860
 # Cloud Run gibt den Port in PORT vor (8080), Hugging Face erwartet 7860
 CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-7860}"]

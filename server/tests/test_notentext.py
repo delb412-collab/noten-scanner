@@ -143,7 +143,7 @@ def test_titel_vorschlag_vom_seitenkopf(monkeypatch, tmp_path):
     import erkennung
     seite = ('<score-partwise><part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list>'
              f'<part id="P1"><measure number="1">{ANGABEN}{_note("C", "whole")}</measure></part></score-partwise>')
-    monkeypatch.setattr(erkennung, "seite_lesen", lambda pfad: (seite, []))
+    monkeypatch.setattr(erkennung, "seite_lesen", lambda pfad, melden=None: (seite, []))
     monkeypatch.setattr(erkennung, "seiten_masse", lambda pfad: {"breite": 100, "hoehe": 100, "ab": 20.0, "systeme": []})
     kopf = {"titel": "Lummerland", "stimme": "1. Trompete Bb", "instrument": "b"}
     monkeypatch.setitem(sys.modules, "notenleser", types.SimpleNamespace(ZUSTAND={"kopf": kopf}))

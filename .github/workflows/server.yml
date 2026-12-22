@@ -10,7 +10,7 @@ name: Server zu Hugging Face
 on:
   push:
     branches: [main]
-    paths: ["server/**", "notenleser/notenleser.py", "notenleser/bildpruefung.py", "notenscanner/**", ".github/workflows/server.yml"]
+    paths: ["server/**", "notenleser/notenleser.py", "notenleser/bildpruefung.py", "notenleser/kerne.py", "notenscanner/**", ".github/workflows/server.yml"]
   workflow_dispatch:
 
 jobs:

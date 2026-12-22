@@ -7,6 +7,7 @@ import importlib
 import json
 import os
 import sys
+import threading
 import time
 
 import pytest
@@ -290,7 +291,7 @@ def test_abfragen_warten_auf_neues(client, monkeypatch):
     Erkennung nur mit voller Kraft, solange eine Anfrage offen ist) – und nicht länger als nötig."""
     import app as app_modul
     import erkennung
-    weiter = __import__("threading").Event()
+    weiter = threading.Event()
     vorher = erkennung.stueck_lesen
 
     def langsam(pfade, titel="", stimme="", melden=None):
@@ -311,14 +312,170 @@ def test_abfragen_warten_auf_neues(client, monkeypatch):
     t0 = time.time()
     a = client.get(f"/api/auftrag/{aid}?warten=0.6", headers=KOPF).json()
     assert a["status"] == "laeuft" and a["fortschritt"] == 0.0 and 0.5 < time.time() - t0 < 2.0   # nichts Neues: wartet
-    __import__("threading").Timer(0.3, weiter.set).start()
+    threading.Timer(0.3, weiter.set).start()
     t0 = time.time()
     a = client.get(f"/api/auftrag/{aid}?warten=20", headers=KOPF).json()
     assert a["fortschritt"] == 0.5 and time.time() - t0 < 3.0        # Neues: sofort zurück
-    __import__("threading").Timer(0.3, weiter.set).start()
+    threading.Timer(0.3, weiter.set).start()
     a = client.get(f"/api/auftrag/{aid}?warten=20", headers=KOPF).json()
     assert a["status"] == "fertig" and "ergebnis" in a
     assert app_modul.LANG_WARTEN <= 30                    # unter den üblichen Zeitgrenzen von Proxys
+
+
+def _lesen_mit_pausen(monkeypatch):
+    """Ersetzt die Erkennung: Jeder Auftrag wartet zwischen seinen Zwischenständen auf „weiter“."""
+    import erkennung
+    vorher, weiter, gelesen = erkennung.stueck_lesen, threading.Semaphore(0), []
+
+    def langsam(pfade, titel="", stimme="", melden=None):
+        gelesen.append(titel)
+        for anteil in (0.0, 0.5, 0.9):
+            melden("Zeile wird gelesen …", anteil)
+            assert weiter.acquire(timeout=10)
+        return vorher(pfade, titel, stimme)
+
+    monkeypatch.setattr(erkennung, "stueck_lesen", langsam)
+    return weiter, gelesen
+
+
+def _schicken(client, titel, auftrag=""):
+    r = client.post("/api/lesen", headers=KOPF, files=[("seiten", ("s.png", PNG, "image/png"))],
+                    data={"titel": titel, "auftrag": auftrag})
+    assert r.status_code == 200, r.text
+    return r.json()["auftrag"]
+
+
+def _bis(bedingung):
+    for _ in range(200):
+        if bedingung():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_auftrag_abbrechen_und_doppelt_schicken(client, monkeypatch):
+    """Verworfene Aufträge halten den Server nicht auf; derselbe Auftrag zweimal geschickt läuft nur einmal."""
+    import app as app_modul
+    weiter, gelesen = _lesen_mit_pausen(monkeypatch)
+    liste = app_modul.AUFTRAEGE.liste
+    a, b, c = "a" * 12, "b" * 12, "c" * 12
+    assert _schicken(client, "A", a) == a and _schicken(client, "A", a) == a       # Antwort verloren, noch einmal
+    _schicken(client, "B", b), _schicken(client, "C", c)
+    assert _bis(lambda: gelesen == ["A"]) and len(liste) == 3
+    assert client.get(f"/api/auftrag/{c}", headers=KOPF).json()["text"] == "Wartet (2 Aufträge vorher)"
+    ordner = liste[a]["ordner"]
+    assert client.delete(f"/api/auftrag/{b}", headers=KOPF).status_code == 200     # wartet noch: sofort weg
+    assert b not in liste and client.get(f"/api/auftrag/{b}", headers=KOPF).status_code == 404
+    client.delete(f"/api/auftrag/{a}", headers=KOPF)                               # läuft: hört beim nächsten Schritt auf
+    weiter.release()
+    assert _bis(lambda: gelesen == ["A", "C"]) and a not in liste and not os.path.exists(ordner)
+    for _ in range(3):
+        weiter.release()
+    assert _warten(client, c)["status"] == "fertig" and gelesen == ["A", "C"]
+    assert client.delete("/api/auftrag/gibtsnicht", headers=KOPF).status_code == 200
+    assert client.delete(f"/api/auftrag/{c}").status_code == 401
+    schlecht = client.post("/api/lesen", headers=KOPF, files=[("seiten", ("s.png", PNG, "image/png"))], data={"auftrag": "../x"})
+    assert schlecht.status_code == 400
+
+
+def test_ergebnis_uebersteht_neustart(client):
+    """Die App holt das Ergebnis erst ab, als der Server schon neu gestartet ist (Cloud Run schaltet ihn ab)."""
+    import app as app_modul
+    aid = _schicken(client, "Marsch")
+    fertig = _warten(client, aid)
+    app_modul.AUFTRAEGE, app_modul.ABLAGE = app_modul.Auftraege(), None            # neuer Server, dieselbe Bibliothek
+    wieder = client.get(f"/api/auftrag/{aid}?warten=5", headers=KOPF).json()
+    assert wieder["status"] == "fertig" and wieder["ergebnis"] == fertig["ergebnis"]
+    assert client.get("/api/bibliothek", headers=KOPF).json() == []                # kein Stück der Bibliothek
+    # nie abgeholte Ergebnisse verschwinden nach drei Tagen, abgebrochene sofort
+    import ablage
+    pfad = app_modul.ablage()._ergebnis_pfad(aid)
+    os.utime(pfad, (time.time() - ablage.ERGEBNIS_AUFHEBEN - 60,) * 2)
+    zweiter = _schicken(client, "Polka")
+    _warten(client, zweiter)
+    assert not os.path.exists(pfad) and client.get(f"/api/auftrag/{aid}", headers=KOPF).status_code == 404
+    client.delete(f"/api/auftrag/{zweiter}", headers=KOPF)
+    assert os.listdir(os.path.dirname(pfad)) == []
+
+
+def test_server_haelt_sich_waehrend_der_erkennung_wach(client, monkeypatch):
+    """Cloud Run rechnet nur während offener Anfragen: Auch wenn niemand mehr nachfragt, bleibt eine offen –
+    aber nur, solange wirklich etwas läuft."""
+    import app as app_modul
+    weiter, _ = _lesen_mit_pausen(monkeypatch)
+    anfragen, offen = [], []
+
+    class Antwort:
+        def close(self): ...
+
+    def an_sich_selbst(anfrage, timeout):
+        anfragen.append(anfrage.full_url)
+        offen.append(1)
+        r = client.get(anfrage.full_url.replace("https://server.test", ""), headers=dict(anfrage.header_items()))
+        offen.pop()
+        assert r.status_code == 200
+        return Antwort()
+
+    monkeypatch.setattr(app_modul.urllib.request, "urlopen", an_sich_selbst)
+    monkeypatch.setattr(app_modul, "WACH_ANFRAGE", 0.6)
+    _schicken(client, "ohne Adresse")                                              # eigener Rechner: kein Wachhalten
+    for _ in range(3):
+        weiter.release()
+    assert _bis(lambda: not app_modul.AUFTRAEGE.offen()) and not anfragen
+
+    monkeypatch.setattr(app_modul, "EIGENE_ADRESSE", "https://server.test")
+    aid = _schicken(client, "mit Adresse")
+    assert _bis(lambda: len(anfragen) >= 4)                                        # immer wieder, ohne dass die App fragt
+    assert all(offen or time.sleep(0.01) or offen for _ in range(50))              # und ohne Lücke
+    for _ in range(3):
+        weiter.release()
+    assert _warten(client, aid)["status"] == "fertig"
+    assert _bis(lambda: not app_modul.AUFTRAEGE.waechter)                          # fertig: Schluss damit
+    n = len(anfragen)
+    time.sleep(0.3)
+    assert len(anfragen) == n
+
+    monkeypatch.setattr(app_modul, "WACH_HOECHSTENS", 0.3)                         # hängt ein Auftrag, ebenfalls
+    _schicken(client, "hängt")
+    assert _bis(lambda: app_modul.AUFTRAEGE.waechter) and _bis(lambda: not app_modul.AUFTRAEGE.waechter)
+    for _ in range(3):
+        weiter.release()
+    assert client.get("/api/wach?warten=5").status_code == 404                     # Fremde können ihn nicht wach halten
+    assert client.get("/api/wach?warten=5", headers=KOPF).status_code == 404
+
+
+def test_kennwort_mit_sonderzeichen(client, monkeypatch):
+    import app as app_modul
+    monkeypatch.setattr(app_modul, "KENNWORT", "Blech & 5 € „laut“ %41")
+    def anmelden(wert):
+        return client.post("/api/anmelden", headers={"X-Kennwort": wert}).status_code
+    assert anmelden("Blech%20%26%205%20%E2%82%AC%20%E2%80%9Elaut%E2%80%9C%20%2541") == 200     # so schickt es die App
+    assert anmelden("Blech%20%26%205%20%E2%82%AC%20%E2%80%9Elaut%E2%80%9C%20A") == 401
+    assert anmelden("") == 401 and anmelden("%") == 401
+
+
+def test_zwischenstand_je_zeile(monkeypatch):
+    """Bei mehreren Seiten steht die Seite davor, und der Fortschritt läuft über das ganze Stück."""
+    import types
+
+    import erkennung
+
+    def seite_lesen(pfad, melden=None):
+        melden("Zeile 1 von 2 wird gelesen …", 0.4)
+        melden("Zeile 2 von 2 wird gelesen …", 0.6)
+        return KLEINE_PARTITUR, []
+
+    monkeypatch.setattr(erkennung, "seite_lesen", seite_lesen)
+    monkeypatch.setattr(erkennung, "seiten_masse", lambda pfad: MASSE[0])
+    monkeypatch.setitem(sys.modules, "notenleser", types.SimpleNamespace(ZUSTAND={"kopf": {}}))
+    stand = []
+    erkennung.stueck_lesen(["a.png", "b.png"], melden=lambda t, a: stand.append((t, round(a, 2))))
+    assert stand == [("Seite 1 von 2: Zeile 1 von 2 wird gelesen …", 0.2), ("Seite 1 von 2: Zeile 2 von 2 wird gelesen …", 0.29),
+                     ("Seite 2 von 2: Zeile 1 von 2 wird gelesen …", 0.69), ("Seite 2 von 2: Zeile 2 von 2 wird gelesen …", 0.78),
+                     ("Takte werden geprüft …", 0.98)]
+    stand.clear()
+    erkennung.stueck_lesen(["a.png"], melden=lambda t, a: stand.append(t))
+    assert stand[0] == "Zeile 1 von 2 wird gelesen …"
 
 
 def test_seitengroesse_bildtyp_und_dateiname(client, monkeypatch):
@@ -356,3 +513,33 @@ def test_auftakt_und_mehrtaktpause():
     takte = {t["nr"]: t for t in erkennung.takte_bewerten(wurzel, MASSE * 2)}
     assert takte[0]["status"] == "ok"
     assert takte[4]["status"] == "korrigiert" and takte[4]["box"] is not None
+
+
+def test_abbild_ist_vollstaendig(tmp_path):
+    """Jedes eigene Modul, das der Server lädt, gehört ins Server-Abbild, und eine Änderung daran löst die Abläufe
+    aus. Vergisst man eines, fällt das sonst erst beim Bereitstellen auf."""
+    import ast
+    import pathlib
+    import subprocess
+    projekt = pathlib.Path(HIER).parents[1]
+    ziel = tmp_path / "abbild"
+    subprocess.run(["sh", "server/space_zusammenstellen.sh", str(ziel)], cwd=projekt, check=True, capture_output=True)
+    da = {str(p.relative_to(ziel)) for p in ziel.rglob("*.py")}
+    assert {"app.py", "notenleser/notenleser.py", "notenscanner/verarbeitung.py"} <= da
+    for datei in sorted(da):
+        paket = os.path.dirname(datei)
+        for knoten in ast.walk(ast.parse((ziel / datei).read_text(encoding="utf-8"))):
+            if isinstance(knoten, ast.Import):
+                namen = [a.name for a in knoten.names]
+            elif isinstance(knoten, ast.ImportFrom):
+                namen = [(paket + "." if knoten.level else "") + (knoten.module or knoten.names[0].name)]
+            else:
+                continue
+            for name in namen:
+                pfad = name.replace(".", "/") + ".py"
+                for quelle, im_abbild in ((f"server/{pfad}", pfad), (f"notenleser/{pfad}", f"notenleser/{pfad}"), (pfad, pfad)):
+                    assert not (projekt / quelle).is_file() or im_abbild in da, f"{datei} braucht {quelle}"
+    for ablauf in ("cloudrun.yml", "server.yml"):
+        text = (projekt / ".github" / "workflows" / ablauf).read_text(encoding="utf-8")
+        assert '"server/**"' in text and '"notenscanner/**"' in text
+        assert [p for p in da if p.startswith("notenleser/") and f'"{p}"' not in text] == [], ablauf

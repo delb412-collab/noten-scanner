@@ -33,10 +33,11 @@ def _parser():
     return ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
 
 
-def seite_lesen(pfad: str) -> tuple[str, list[str]]:
-    """Liest eine bereinigte Notenseite. Rückgabe: MusicXML (Text) und Protokoll der Eingriffe."""
+def seite_lesen(pfad: str, melden=None) -> tuple[str, list[str]]:
+    """Liest eine bereinigte Notenseite. Rückgabe: MusicXML (Text) und Protokoll der Eingriffe.
+    melden(text, anteil): Zwischenstand innerhalb der Seite."""
     import notenleser as nl
-    stimmen = nl.erkennen(pfad)
+    stimmen = nl.erkennen(pfad, melden=melden)
     xml = nl.als_musicxml(stimmen)
     return xml, list(nl.ZUSTAND.get("protokoll", []))
 
@@ -265,17 +266,18 @@ def stueck_lesen(seiten_pfade: list[str], titel: str = "", stimme: str = "", mel
     im Kopf der ersten Seite steht.
     Rückgabe: {musicxml, takte, seiten:[{breite,hoehe}], protokoll, vorschlag:{titel, stimme, instrument}}"""
     texte, protokoll, masse, vorschlag = [], [], [], {}
+    n = len(seiten_pfade)
     for k, pfad in enumerate(seiten_pfade):
-        if melden:
-            melden(f"Seite {k + 1} von {len(seiten_pfade)} wird gelesen …", k / max(1, len(seiten_pfade)))
-        xml, prot = seite_lesen(pfad)
+        def zwischenstand(text, anteil, k=k):
+            melden((f"Seite {k + 1} von {n}: " if n > 1 else "") + text, (k + anteil) / n * 0.98)
+        xml, prot = seite_lesen(pfad, zwischenstand if melden else None)
         if k == 0:
             vorschlag = kopf_vorschlag()
         texte.append(xml)
         protokoll += [f"Seite {k + 1}: {p}" for p in prot if "[debug]" not in p]
         masse.append(seiten_masse(pfad))
     if melden:
-        melden("Takte werden geprüft …", 0.97)
+        melden("Takte werden geprüft …", 0.98)
     wurzel = zusammenfuegen(texte, titel or vorschlag.get("titel", ""), stimme or vorschlag.get("stimme", ""))
     takte = takte_bewerten(wurzel, masse)
     return {"musicxml": aufraeumen(wurzel), "takte": takte, "vorschlag": vorschlag,

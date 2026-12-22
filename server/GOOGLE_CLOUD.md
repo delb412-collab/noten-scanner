@@ -112,6 +112,11 @@ drin, die App bringt sie mit. Danach auf **Verbindung testen** tippen.
 - Cloud Run, Region `europe-west1`: 2 vCPU, 4 GiB, höchstens eine Instanz, ohne Anfrage keine.
   Die Rechenzeit läuft nur während Anfragen. Darum hält die App beim Warten auf ein Ergebnis eine
   Anfrage offen (Long-Polling). So rechnet die Erkennung im Hintergrund mit voller Kraft.
+- Legt jemand das Handy weg, rechnet der Server weiter: Er hält während einer Erkennung zusätzlich
+  eine Anfrage an seine eigene Adresse offen (`EIGENE_ADRESSE`). Damit ist Schluss, sobald nichts
+  mehr läuft oder sich zehn Minuten nichts getan hat.
+- Fertige Ergebnisse liegen drei Tage im Eimer unter `auftraege/`. Die App holt sie dort ab, auch
+  wenn Google den Server inzwischen abgeschaltet hat.
 - Die Bibliothek ist ein Cloud-Storage-Eimer, eingebunden als Ordner `/bibliothek` (Cloud Storage
   FUSE). Deshalb gibt es höchstens eine Instanz.
 - GitHub meldet sich über Workload Identity Federation an. Google vertraut nur Läufen aus dem Zweig
