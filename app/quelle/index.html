@@ -34,6 +34,14 @@
     </div>
   </section>
 
+  <section id="neue-fassung" class="hinweis versteckt" role="status">
+    <div>
+      <strong>Neue Fassung der App</strong>
+      <span class="klein">Seiten und Noten auf diesem Gerät bleiben erhalten.</span>
+    </div>
+    <button id="knopf-neu-laden" class="knopf" type="button">Jetzt laden</button>
+  </section>
+
   <section id="installieren" class="hinweis versteckt">
     <div>
       <strong>Tipp: Als App auf den Home-Bildschirm</strong>
@@ -146,8 +154,20 @@
     <input id="bibliothek-suche" class="suche" type="search" placeholder="Suchen: Titel, Stimme, Komponist" autocomplete="off">
     <p id="bibliothek-stand" class="klein" role="status"></p>
     <div id="bibliothek-liste" class="stueckliste"></div>
+    <button id="bibliothek-papierkorb" class="knopf versteckt" type="button">🗑 Papierkorb</button>
   </main>
 </div>
+
+<dialog id="dialog-papierkorb">
+  <form method="dialog">
+    <h2>Papierkorb</h2>
+    <p class="klein">Gelöschte Stücke bleiben 30 Tage hier. So lange lassen sie sich zurückholen.</p>
+    <ul id="papierkorb-liste" class="textliste"></ul>
+    <div class="zeile">
+      <button class="knopf haupt" value="zu">Schließen</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="dialog-einstellungen">
   <form method="dialog">
@@ -316,10 +336,11 @@
 <dialog id="dialog-speichern">
   <form method="dialog">
     <h2>In der Vereins-Bibliothek speichern</h2>
-    <label class="feld"><span>Titel</span><input name="titel" type="text" autocomplete="off"></label>
-    <label class="feld"><span>Stimme</span><input name="stimme" type="text" placeholder="z. B. 1. Flügelhorn" autocomplete="off"></label>
+    <label class="feld"><span>Titel</span><input name="titel" type="text" list="vorschlaege-titel" autocomplete="off"></label>
+    <label class="feld"><span>Stimme</span><input name="stimme" type="text" list="vorschlaege-stimme" placeholder="z. B. 1. Flügelhorn" autocomplete="off"></label>
     <label class="feld"><span>Instrument der Stimme</span><select name="instrument"></select></label>
-    <label class="feld"><span>Komponist / Bearbeiter (optional)</span><input name="komponist" type="text" autocomplete="off"></label>
+    <label class="feld"><span>Komponist / Bearbeiter (optional)</span><input name="komponist" type="text" list="vorschlaege-komponist" autocomplete="off"></label>
+    <datalist id="vorschlaege-titel"></datalist><datalist id="vorschlaege-stimme"></datalist><datalist id="vorschlaege-komponist"></datalist>
     <p id="speichern-hinweis" class="klein"></p>
     <div class="zeile">
       <button class="knopf" value="nein">Abbrechen</button>

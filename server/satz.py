@@ -21,7 +21,7 @@ def fuer_verovio(musicxml: str) -> str:
     - Textangaben und Studierzeichen im Block verschwinden. Sie wandern vor die Pausen-Angabe.
     Außerdem setzt Verovio den Namen der Stimme links neben die erste Zeile; ein langer Name („Trumpet 2,
     Flugelhorn 2“) nimmt ihr die halbe Breite. Er steht deshalb wie auf gedruckten Stimmen als kleinere
-    Zeile unter dem Titel.
+    Zeile unter dem Titel. Und vor der Note einer Metronomangabe fehlt der Abstand („Allegro♩ = 126“).
     Das gilt nur für den Satz; die gespeicherte Datei bleibt, wie MusicXML es verlangt."""
     import xml.etree.ElementTree as ET
     try:
@@ -42,6 +42,12 @@ def fuer_verovio(musicxml: str) -> str:
         for pn in namen:
             pn.set("print-object", "no")
         geaendert = True
+    for angabe in wurzel.iter("direction"):
+        for wort, danach in zip(angabe, list(angabe)[1:]):
+            worte = wort.findall("words")
+            if worte and (worte[-1].text or "").strip() and danach.find("metronome") is not None and not worte[-1].text[-1].isspace():
+                worte[-1].text += "\u00a0"
+                geaendert = True
     for teil in wurzel.iter("part"):
         takte = teil.findall("measure")
         for k, takt in enumerate(takte):

@@ -13,6 +13,7 @@ import time
 import uuid
 
 ERGEBNIS_AUFHEBEN = 3 * 24 * 3600           # fertige Erkennungen, die noch nicht abgeholt sind: 3 Tage
+PAPIERKORB_TAGE = 30                        # so lange lässt sich ein gelöschtes Stück zurückholen
 ZEITFORMAT = "%Y-%m-%d %H:%M:%S"
 ERLAUBTE_FELDER = ("titel", "stimme", "instrument", "komponist", "notiz", "seiten", "unsicher", "korrigiert")
 
@@ -30,9 +31,18 @@ class Veraltet(Exception):
 
 
 class Ablage:
-    def liste(self) -> list[dict]: ...
+    def _index(self) -> dict: ...                   # Inhaltsverzeichnis: Kennung -> Eintrag, auch der gelöschten Stücke
     def laden(self, sid: str) -> tuple[dict, str]: ...
     def seite(self, sid: str, k: int) -> bytes: ...
+
+    def liste(self) -> list[dict]:
+        return sorted((m for m in self._index().values() if not m.get("geloescht")),
+                      key=lambda m: m.get("geaendert", ""), reverse=True)
+
+    def papierkorb(self) -> list[dict]:
+        frist = self._frist()
+        return sorted((m for m in self._index().values() if m.get("geloescht", "") > frist),
+                      key=lambda m: m["geloescht"], reverse=True)
 
     def speichern(self, meta: dict, musicxml: str | None, seiten: list[bytes] | None, sid: str | None = None,
                   takte: list | None = None, stand: str = "") -> dict:
@@ -40,7 +50,10 @@ class Ablage:
         „geaendert“ der Fassung, die der Nutzer bearbeitet hat – ist inzwischen eine andere gespeichert, kommt
         Veraltet (ohne Angabe wird überschrieben)."""
 
-    def loeschen(self, sid: str) -> None: ...
+    def loeschen(self, sid: str) -> None:
+        """In den Papierkorb legen. Was dort länger als PAPIERKORB_TAGE liegt, verschwindet dabei endgültig."""
+
+    def zurueckholen(self, sid: str) -> dict: ...
     def takte(self, sid: str) -> list: ...
 
     # Fertige Erkennungen, bis die App sie abholt. Zugabe: Ohne diese Ablage gibt es sie nur im Speicher des Servers.
@@ -55,6 +68,24 @@ class Ablage:
     @staticmethod
     def _gueltig(sid: str) -> bool:
         return bool(sid) and all(c.isalnum() or c == "-" for c in sid) and len(sid) < 64
+
+    @classmethod
+    def _aus(cls, index: dict, sid: str, geloescht: bool = False) -> dict:
+        """Eintrag eines Stücks (geloescht: eines Stücks im Papierkorb), sonst KeyError."""
+        eintrag = index.get(sid) if cls._gueltig(sid) else None
+        if eintrag is None or bool(eintrag.get("geloescht")) != geloescht:
+            raise KeyError(sid)
+        return eintrag
+
+    @staticmethod
+    def _frist() -> str:
+        """Was bis zu diesem Zeitpunkt gelöscht wurde, ist abgelaufen."""
+        return time.strftime(ZEITFORMAT, time.localtime(time.time() - PAPIERKORB_TAGE * 24 * 3600))
+
+    @classmethod
+    def _abgelaufen(cls, index: dict) -> list[str]:
+        frist = cls._frist()
+        return [sid for sid, m in index.items() if m.get("geloescht") and m["geloescht"] <= frist]
 
 
 class LokaleAblage(Ablage):
@@ -116,16 +147,12 @@ class LokaleAblage(Ablage):
                     neu[sid] = {**json.load(f), "id": sid}
             except (OSError, ValueError):
                 neu[sid] = {"titel": f"Wiedergefunden {sid}", "id": sid}
+        self._ausleeren(neu)
         if neu != index or not heil:
             self._index_schreiben(neu)
 
-    def liste(self):
-        return sorted(self._index().values(), key=lambda m: m.get("geaendert", ""), reverse=True)
-
     def laden(self, sid):
-        eintrag = self._index().get(sid) if self._gueltig(sid) else None
-        if eintrag is None:
-            raise KeyError(sid)
+        eintrag = self._aus(self._index(), sid)
         try:
             with open(os.path.join(self.ordner, "stuecke", sid, "stueck.musicxml"), encoding="utf-8") as f:
                 return eintrag, f.read()
@@ -153,9 +180,7 @@ class LokaleAblage(Ablage):
     def speichern(self, meta, musicxml, seiten, sid=None, takte=None, stand=""):
         with self.sperre:
             index = self._index()
-            if sid is not None and (not self._gueltig(sid) or sid not in index):
-                raise KeyError(sid)
-            if sid and stand and index[sid].get("geaendert") != stand:
+            if sid is not None and stand not in ("", self._aus(index, sid).get("geaendert")):
                 raise Veraltet(sid)
             sid = sid or self._neue_id()
             ordner = os.path.join(self.ordner, "stuecke", sid)
@@ -180,24 +205,46 @@ class LokaleAblage(Ablage):
                        "geaendert": time.strftime(ZEITFORMAT)}
             if seiten is not None:
                 eintrag["bilder"] = len(seiten)
-            with open(os.path.join(ordner, "meta.json"), "w", encoding="utf-8") as f:
-                json.dump(eintrag, f, ensure_ascii=False, indent=1)
-            index[sid] = eintrag
-            self._index_schreiben(index)
+            self._eintragen(index, eintrag)
             return eintrag
+
+    def _eintragen(self, index, eintrag):
+        """Angaben zum Stück ablegen: bei ihm selbst (siehe _abgleichen) und im Inhaltsverzeichnis."""
+        with open(os.path.join(self.ordner, "stuecke", eintrag["id"], "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(eintrag, f, ensure_ascii=False, indent=1)
+        index[eintrag["id"]] = eintrag
+        self._index_schreiben(index)
 
     def loeschen(self, sid):
         with self.sperre:
             index = self._index()
-            if not self._gueltig(sid) or sid not in index:
-                raise KeyError(sid)
+            eintrag = {**self._aus(index, sid), "geloescht": time.strftime(ZEITFORMAT)}
+            self._ausleeren(index)
+            if os.path.isdir(os.path.join(self.ordner, "stuecke", sid)):
+                self._eintragen(index, eintrag)
+            else:                                       # der Ordner fehlt schon: nichts mehr zum Zurückholen
+                del index[sid]
+                self._index_schreiben(index)
+
+    def zurueckholen(self, sid):
+        with self.sperre:
+            index = self._index()
+            eintrag = {k: v for k, v in self._aus(index, sid, geloescht=True).items() if k != "geloescht"}
+            self._eintragen(index, eintrag)
+            return eintrag
+
+    def _ausleeren(self, index):
+        """Abgelaufene Stücke im Papierkorb endgültig löschen und aus index streichen."""
+        for sid in self._abgelaufen(index):
             ordner = os.path.join(self.ordner, "stuecke", sid)
-            if os.path.isdir(ordner):
-                for name in os.listdir(ordner):
-                    os.remove(os.path.join(ordner, name))
-                os.rmdir(ordner)
-            del index[sid]
-            self._index_schreiben(index)
+            try:
+                if os.path.isdir(ordner):
+                    for name in os.listdir(ordner):
+                        os.remove(os.path.join(ordner, name))
+                    os.rmdir(ordner)
+                del index[sid]
+            except OSError:                             # dann beim nächsten Mal
+                pass
 
     def _ergebnis_pfad(self, aid):
         return os.path.join(self.ordner, "auftraege", aid + ".json") if self._gueltig(aid) else None
@@ -259,8 +306,8 @@ class HFAblage(Ablage):
         with open(pfad, encoding="utf-8") as f:
             return json.load(f)
 
-    def liste(self):
-        return sorted(self.index.values(), key=lambda m: m.get("geaendert", ""), reverse=True)
+    def _index(self):
+        return self.index
 
     def _vorhanden(self, pfad: str) -> str:
         """Datei aus der Bibliothek; fehlt sie dort, KeyError (-> 404 statt Serverfehler)."""
@@ -271,10 +318,9 @@ class HFAblage(Ablage):
             raise KeyError(pfad)
 
     def laden(self, sid):
-        if not self._gueltig(sid) or sid not in self.index:
-            raise KeyError(sid)
+        eintrag = self._aus(self.index, sid)
         with open(self._vorhanden(f"stuecke/{sid}/stueck.musicxml"), encoding="utf-8") as f:
-            return self.index[sid], f.read()
+            return eintrag, f.read()
 
     def seite(self, sid, k):
         if not self._gueltig(sid) or sid not in self.index or int(k) < 0:
@@ -294,9 +340,7 @@ class HFAblage(Ablage):
     def speichern(self, meta, musicxml, seiten, sid=None, takte=None, stand=""):
         from huggingface_hub import CommitOperationAdd, CommitOperationDelete
         with self.sperre:
-            if sid is not None and (not self._gueltig(sid) or sid not in self.index):
-                raise KeyError(sid)
-            if sid and stand and self.index[sid].get("geaendert") != stand:
+            if sid is not None and stand not in ("", self._aus(self.index, sid).get("geaendert")):
                 raise Veraltet(sid)
             sid = sid or self._neue_id()
             alt = self.index.get(sid, {})
@@ -314,23 +358,29 @@ class HFAblage(Ablage):
                 for k, daten in enumerate(seiten):
                     ops.append(CommitOperationAdd(f"stuecke/{sid}/seite_{k}.png", daten))
                 eintrag["bilder"] = len(seiten)
-            neuer_index = {**self.index, sid: eintrag}
-            ops.append(CommitOperationAdd("index.json", json.dumps(neuer_index, ensure_ascii=False, indent=1).encode("utf-8")))
-            self.api.create_commit(self.repo, ops, commit_message=f"Stück {eintrag.get('titel', sid)} gespeichert",
-                                   repo_type="dataset")
-            self.index = neuer_index
+            self._sichern({**self.index, sid: eintrag}, ops, f"Stück {eintrag.get('titel', sid)} gespeichert")
             return eintrag
 
+    def _sichern(self, neuer_index: dict, ops: list, meldung: str):
+        """Änderungen und das neue Inhaltsverzeichnis in einem Zug hochladen."""
+        from huggingface_hub import CommitOperationAdd
+        ops = [*ops, CommitOperationAdd("index.json", json.dumps(neuer_index, ensure_ascii=False, indent=1).encode("utf-8"))]
+        self.api.create_commit(self.repo, ops, commit_message=meldung, repo_type="dataset")
+        self.index = neuer_index
+
     def loeschen(self, sid):
-        from huggingface_hub import CommitOperationAdd, CommitOperationDelete
+        from huggingface_hub import CommitOperationDelete
         with self.sperre:
-            if not self._gueltig(sid) or sid not in self.index:
-                raise KeyError(sid)
-            neuer_index = {k: v for k, v in self.index.items() if k != sid}
-            ops = [CommitOperationDelete(f"stuecke/{sid}/"),
-                   CommitOperationAdd("index.json", json.dumps(neuer_index, ensure_ascii=False, indent=1).encode("utf-8"))]
-            self.api.create_commit(self.repo, ops, commit_message=f"Stück {sid} gelöscht", repo_type="dataset")
-            self.index = neuer_index
+            eintrag = {**self._aus(self.index, sid), "geloescht": time.strftime(ZEITFORMAT)}
+            weg = self._abgelaufen(self.index)
+            bleibt = {k: v for k, v in self.index.items() if k not in weg}
+            self._sichern({**bleibt, sid: eintrag}, [CommitOperationDelete(f"stuecke/{k}/") for k in weg], f"Stück {sid} gelöscht")
+
+    def zurueckholen(self, sid):
+        with self.sperre:
+            eintrag = {k: v for k, v in self._aus(self.index, sid, geloescht=True).items() if k != "geloescht"}
+            self._sichern({**self.index, sid: eintrag}, [], f"Stück {sid} zurückgeholt")
+            return eintrag
 
 
 def ablage_aus_umgebung() -> Ablage:

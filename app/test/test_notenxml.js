@@ -250,6 +250,11 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
               N.takt(X, 2).querySelector("direction") !== null, N.fuerVerovio(A3) === A3],
              [true, "direction direction attributes note", true, true, true],
              "Anzeige-Kopie: Texte der Mehrtaktpause stehen vor der Pausen-Angabe, Original unverändert");
+      const Me = T(); Me.querySelector("part-name").textContent = "";
+      N.textEinfuegen(Me, 1, "Allegro = 126", null);
+      const A5 = N.fuerVerovio(Me);
+      gleich([A5.querySelector("words").textContent, Me.querySelector("words").textContent, N.fuerVerovio(A5) === A5], ["Allegro\u00a0", "Allegro", true],
+             "Anzeige-Kopie: Abstand zwischen „Allegro“ und der Metronomnote, Original unverändert");
       const akkordton = N.takt(X, 3).querySelectorAll("note")[1];
       N.textEinfuegen(X, 3, "  Trio ", akkordton);
       N.textEinfuegen(X, 3, "dolce", null);

@@ -20,6 +20,13 @@ Dort setzt der GitHub-Ablauf `cloudrun.yml` die Umgebung selbst: `VEREIN_KENNWOR
 `BIBLIOTHEK_ORDNER=/bibliothek` (Cloud-Storage-Eimer als Ordner), `ERLAUBTE_URSPRUENGE` und
 `EIGENE_ADRESSE` (damit hält sich der Server während einer Erkennung selbst wach).
 
+Gut zu wissen:
+- Nach 20 falschen Kennwörtern in zehn Minuten ist für diesen Absender so lange Pause.
+- Gelöschte Stücke bleiben 30 Tage im Papierkorb (`PAPIERKORB_TAGE` in `ablage.py`).
+- Zeiten stehen in deutscher Zeit (`TZ` im `Dockerfile`).
+- Der PDF-Satz bringt seine Schriften selbst mit (aus dem Paket Verovio), auf dem Rechner muss dafür
+  nichts installiert sein außer Cairo.
+
 **Betrieb als Hugging Face Space** (Docker-Spaces nur noch mit Bezahl-Abo) – Einstellungen im
 Space (Settings → Variables and secrets):
 

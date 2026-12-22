@@ -612,7 +612,8 @@ const NotenXML = (() => {
    *  ersten Takt des Blocks und die Texte vor die Pausen-Angabe.
    *  Außerdem setzt Verovio den Namen der Stimme links neben die erste Zeile; ein langer Name nimmt ihr
    *  am Handy die halbe Breite. Er steht deshalb wie auf gedruckten Stimmen als kleinere Zeile unter dem
-   *  Titel. Die gespeicherte Datei bleibt, wie MusicXML es verlangt.
+   *  Titel. Und vor der Note einer Metronomangabe fehlt der Abstand („Allegro♩ = 126“).
+   *  Die gespeicherte Datei bleibt, wie MusicXML es verlangt.
    *  Rückgabe: doc selbst oder eine angepasste Kopie. */
   function fuerVerovio(doc) {
     const stimmen = (d) => Array.from(d.querySelectorAll("part-name"))
@@ -639,8 +640,12 @@ const NotenXML = (() => {
       const ende = rechts(block[block.length - 1]);
       return (ende && kind(ende, "ending")) || verdeckt(block).length > 0;
     };
-    if (!bloecke(takte(doc)).some(noetig) && !stimmen(doc).length) return doc;
+    const vorMetronom = (d) => Array.from(d.querySelectorAll("direction-type > metronome"))
+      .map((m) => m.parentNode.previousElementSibling && m.parentNode.previousElementSibling.lastElementChild)
+      .filter((w) => w && w.tagName === "words" && /\S$/.test(w.textContent));
+    if (!bloecke(takte(doc)).some(noetig) && !stimmen(doc).length && !vorMetronom(doc).length) return doc;
     const kopie = doc.cloneNode(true);
+    for (const w of vorMetronom(kopie)) w.textContent += "\u00a0";
     const namen = stimmen(kopie);
     if (namen.length) {
       const wurzel = kopie.documentElement;

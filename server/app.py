@@ -507,6 +507,21 @@ def stueck_loeschen(sid: str, request: Request):
     return {"ok": True}
 
 
+@app.get("/api/papierkorb")
+def papierkorb(request: Request):
+    pruefen(request)
+    return ablage().papierkorb()
+
+
+@app.post("/api/bibliothek/{sid}/zurueckholen")
+def stueck_zurueckholen(sid: str, request: Request):
+    pruefen(request)
+    try:
+        return {"ok": True, "eintrag": ablage().zurueckholen(sid)}
+    except KeyError:
+        raise HTTPException(404, "Das Stück ist nicht mehr im Papierkorb")
+
+
 @app.get("/")
 def start():
     return JSONResponse({"dienst": "Noten-Scanner Server", "version": VERSION,

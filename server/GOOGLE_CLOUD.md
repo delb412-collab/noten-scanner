@@ -83,12 +83,18 @@ Adresse des Servers kennt. Der Server meldet sich danach im Browser unter
 Jedes Mitglied gibt unter ⚙︎ nur das **Vereinskennwort** ein. Die Server-Adresse steht schon
 drin, die App bringt sie mit. Danach auf **Verbindung testen** tippen.
 
+Wer die App schon vorher auf dem Handy hatte, sieht zuerst noch die alte Fassung: App öffnen, einen
+Moment warten, ganz schließen (nach oben wegwischen) und wieder öffnen. Spätere Fassungen meldet
+die App selbst, dann genügt ein Tipp auf **„Jetzt laden“**.
+
 ## Gut zu wissen
 
 - **Erster Aufruf nach einer Pause:** Der Server muss erst starten und die Erkennung laden. Das
   dauert etwa eine halbe bis eine Minute, danach geht es zügig.
 - **Bibliothek:** Sie liegt im Speicher `PROJEKT-ID-bibliothek`. Unter Menü ☰ → Cloud Storage →
   Buckets kann man die Dateien ansehen und herunterladen.
+- **Versehentlich gelöscht:** In der App unter Bibliothek → **Papierkorb** lässt sich ein Stück
+  30 Tage lang zurückholen.
 - **Kosten ansehen:** Menü ☰ → Abrechnung → Berichte.
 - **Fehlersuche:** Menü ☰ → Cloud Run → `noten-scanner` → Logs.
 - **Abschalten:** Menü ☰ → Cloud Run → `noten-scanner` → Löschen. Wer gar nichts mehr will, löscht
@@ -106,6 +112,7 @@ drin, die App bringt sie mit. Danach auf **Verbindung testen** tippen.
 | `Permission denied` beim Hochladen oder Bereitstellen | Das Einrichtungsskript noch einmal laufen lassen. Rechte brauchen bei Google manchmal einige Minuten. |
 | „Der Server wird nicht bereit“ | In der Google Cloud Console unter Cloud Run → `noten-scanner` → Logs nachsehen. |
 | Die App meldet „Vereinskennwort stimmt nicht“ | Das Kennwort in der App muss dem Secret `VEREIN_KENNWORT` entsprechen. Nach einer Änderung des Secrets den Ablauf neu starten. |
+| Die App meldet „Zu viele falsche Kennwörter“ | Nach 20 falschen Versuchen nimmt der Server von diesem Anschluss zehn Minuten lang nichts an, auch nicht mit dem richtigen Kennwort. Warten, dann noch einmal versuchen. |
 
 ## Technik (für Bastler)
 

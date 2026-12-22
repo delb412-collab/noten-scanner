@@ -194,8 +194,20 @@ dialog.blatt { position: fixed; inset: auto 0 0 0; margin: 0; width: 100%; max-w
   box-shadow: 0 1px 3px rgba(0,0,0,0.08); font: inherit; color: var(--text); }
 .stueck strong { font-size: 17px; }
 .stueck:disabled { opacity: 0.5; }
+/* mehrere Stimmen eines Stücks: aufklappbar unter dem gemeinsamen Titel */
+.gruppe { border-radius: 12px; background: var(--karte); box-shadow: 0 1px 3px rgba(0,0,0,0.08); overflow: hidden; }
+.gruppe summary { list-style: none; cursor: pointer; }
+.gruppe summary::-webkit-details-marker { display: none; }
+.gruppe-kopf { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 12px 14px; }
+.gruppe-kopf strong { font-size: 17px; }
+.gruppe-kopf > * { grid-column: 1; }
+.gruppe-kopf::after { content: "›"; grid-area: 1 / 2 / span 2; align-self: center; font-size: 24px; line-height: 1; color: var(--blau); transform: rotate(90deg); }
+.gruppe[open] .gruppe-kopf::after { transform: rotate(-90deg); }
+.gruppe .stueck { width: 100%; padding: 10px 14px 10px 28px; border-top: 1px solid #e3e8ef; border-radius: 0; box-shadow: none; }
+.gruppe .stueck strong { font-size: 16px; font-weight: 600; }
+#bibliothek-papierkorb { margin-top: 16px; }
 #bibliothek-stand { margin: 0 0 10px; }
 #bibliothek-stand:empty { display: none; }
-.stueck .marke { justify-self: start; margin-top: 4px; font-size: 13px; background: #fff3cd; color: #7a5200; border-radius: 6px; padding: 1px 6px; }
+.stueck .marke, .gruppe-kopf .marke { justify-self: start; margin-top: 4px; font-size: 13px; background: #fff3cd; color: #7a5200; border-radius: 6px; padding: 1px 6px; }
 select { font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 10px; border: 1px solid #cdd5df; background: #fff; max-width: 100%; }
 fieldset input[type=url], fieldset input[type=password] { font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 10px; border: 1px solid #cdd5df; width: 100%; }

@@ -1,5 +1,6 @@
 // Browsertest: Vereins-Bibliothek – sofort da (auch wenn der Server noch schläft oder kein Netz ist), neuere Fassungen,
-// zwei Bearbeiter, langsames Speichern neben anderen Stücken, Löschen, Teilen nach langem Warten. Der Server ist nachgestellt.
+// zwei Bearbeiter, langsames Speichern neben anderen Stücken, Löschen und Zurückholen, mehrere Stimmen eines Stücks, Teilen
+// nach langem Warten. Der Server ist nachgestellt.
 // Aufruf: node test_bibliothek.js [app-url]   (App vorher bauen und app/test/server.py starten)
 const { chromium, devices } = require("playwright");
 const fs = require("fs");
@@ -27,7 +28,7 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
     s.on("pageerror", (e) => ergebnis.push("JS-FEHLER " + e.message));
 
     // ---------- nachgestellter Server ----------
-    const srv = { stuecke: new Map(), netz: true, langsam: 0, uhr: 0, posts: [], kennwortOk: true };
+    const srv = { stuecke: new Map(), korb: new Map(), netz: true, langsam: 0, uhr: 0, posts: [], kennwortOk: true };
     const zeit = () => `2026-12-22 18:0${Math.floor(++srv.uhr / 60)}:${String(srv.uhr % 60).padStart(2, "0")}`;
     const ablegen = (id, titel, xml, stimme = "") => srv.stuecke.set(id, { meta: { id, titel, stimme, komponist: "", instrument: "b", geaendert: zeit(), bilder: 0 }, musicxml: xml, takte: [] });
     ablegen("a1", "Alte Kameraden", noten("C"), "Tenorhorn");
@@ -52,9 +53,18 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
         srv.stuecke.get(id).takte = x.takte;
         return json({ id, bilder: false, eintrag: srv.stuecke.get(id).meta });
       }
+      if (url.pathname === "/api/papierkorb") return json(Array.from(srv.korb.values()).map((x) => ({ ...x.meta, geloescht: "2026-12-22 19:00:00" })));
+      const zurueck = url.pathname.match(/^\/api\/bibliothek\/([^/]+)\/zurueckholen$/);
+      if (zurueck) {
+        const x = srv.korb.get(zurueck[1]);
+        if (!x) return json({ detail: "Das Stück ist nicht mehr im Papierkorb" }, 404);
+        srv.korb.delete(zurueck[1]);
+        srv.stuecke.set(zurueck[1], x);
+        return json({ ok: true, eintrag: x.meta });
+      }
       const sid = decodeURIComponent((url.pathname.match(/^\/api\/bibliothek\/([^/]+)$/) || [])[1] || "");
       if (!srv.stuecke.has(sid)) return json({ detail: "Stück nicht gefunden" }, 404);
-      if (r.method() === "DELETE") { srv.stuecke.delete(sid); return json({ ok: true }); }
+      if (r.method() === "DELETE") { srv.korb.set(sid, srv.stuecke.get(sid)); srv.stuecke.delete(sid); return json({ ok: true }); }
       return json(srv.stuecke.get(sid));
     });
     await s.route("**/worker.js*", (route) => route.fulfill({ contentType: "text/javascript", body: TESTWORKER }));
@@ -203,10 +213,72 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
     // ---------- löschen, falsches Kennwort ----------
     await s.click("#knopf-partitur-menue");
     await s.click("#menue-loeschen");
-    z = await bis((x) => x.frage, "Rückfrage Löschen");
+    const { frage } = await bis((x) => x.frage, "Rückfrage Löschen");
     await s.click("#dialog-frage button[value=ja]");
     z = await bis((x) => x.offen === "bibliothek" && !x.stand && x.liste && !x.liste.includes("Alte Kameraden"), "gelöscht");
     pruefen(!srv.stuecke.has("a1") && (await s.evaluate(async () => (await vorgang("meta", "readonly", (st) => st.get("stueck-a1"))) === undefined)), "gelöscht: auf dem Server, in der Liste und auf dem Gerät");
+    pruefen(/für alle im Verein\. Aus dem Papierkorb .* 30 Tage lang zurückholen\./.test(frage), "Rückfrage nennt den Papierkorb");
+    ablegen("d4", "Dorfmusik", noten("C"));
+    srv.korb.set("d4", srv.stuecke.get("d4"));
+    srv.stuecke.delete("d4");
+    const korb = () => s.evaluate(() => Array.from(document.querySelectorAll("#papierkorb-liste li")).map((x) => x.innerText.replace(/\s+/g, " ").trim()));
+    const korbBis = async (muster) => {
+      for (let i = 0; i < 100 && !muster.test((await korb()).join(" | ")); i++) await warte(50);
+      return (await korb()).join(" | ");
+    };
+    await s.click("#bibliothek-papierkorb");
+    let inhalt = await korbBis(/Alte Kameraden/);
+    pruefen(inhalt === "Alte Kameraden – Tenorhorn gelöscht am 22.12.2026, 19:00 Zurückholen | Dorfmusik gelöscht am 22.12.2026, 19:00 Zurückholen", "Papierkorb: " + inhalt);
+    await s.waitForTimeout(200);
+    await s.screenshot({ path: path.join(AUSGABE, "72_papierkorb.png") });
+    await s.click("#papierkorb-liste li:has-text('Alte Kameraden') button");
+    inhalt = await korbBis(/wieder da/);
+    pruefen(/^Alte Kameraden .*✓ wieder da \| Dorfmusik .*Zurückholen$/.test(inhalt) && srv.stuecke.has("a1") && (await sicht()).liste.includes("Alte Kameraden"), "zurückgeholt: wieder auf dem Server und in der Liste");
+    srv.korb.clear();                                           // hat inzwischen jemand anderes zurückgeholt
+    await s.click("#papierkorb-liste li:has-text('Dorfmusik') button");
+    inhalt = await korbBis(/nicht mehr im Papierkorb/);
+    pruefen(/Dorfmusik Das Stück ist nicht mehr im Papierkorb Zurückholen$/.test(inhalt), "schon weg: „Das Stück ist nicht mehr im Papierkorb“");
+    await s.click("#dialog-papierkorb button[value=zu]");
+    await s.click("#bibliothek-papierkorb");
+    pruefen((await korbBis(/leer/)) === "Der Papierkorb ist leer.", "leerer Papierkorb");
+    await s.click("#dialog-papierkorb button[value=zu]");
+
+    // ---------- mehrere Stimmen eines Stücks ----------
+    ablegen("p1", "Fuchsgraben-Polka", noten("C"), "2. Flügelhorn");
+    ablegen("p2", "Fuchsgraben Polka", noten("D"), "Tuba");       // anders geschrieben, trotzdem dasselbe Stück
+    ablegen("p3", "Fuchsgraben-Polka", noten("E"), "1. Flügelhorn");
+    srv.stuecke.get("p3").meta.unsicher = 3;
+    srv.stuecke.get("p2").meta.komponist = "Karel Vacek";
+    await s.click("#bibliothek-zurueck");
+    await s.click("#knopf-bibliothek");
+    z = await bis((x) => x.liste.includes("Tuba") && !x.stand, "Stimmen");
+    const gruppe = () => s.evaluate(() => { const g = document.querySelector(".gruppe"); return g && { offen: g.open, kopf: g.querySelector("summary").innerText.replace(/\s+/g, " ").trim(),
+      stimmen: Array.from(g.querySelectorAll(".stueck strong")).map((x) => x.textContent).join(", ") }; });
+    let g = await gruppe();
+    pruefen(g && !g.offen && g.kopf === "Fuchsgraben-Polka 3 Stimmen · Karel Vacek 1 davon mit ungeprüften Takten" && g.stimmen === "1. Flügelhorn, 2. Flügelhorn, Tuba",
+      `ein Eintrag für alle Stimmen: „${g && g.kopf}“ (${g && g.stimmen})`);
+    await s.click(".gruppe summary");
+    await s.waitForTimeout(200);
+    await s.screenshot({ path: path.join(AUSGABE, "73_stimmen.png") });
+    await oeffnen("Tuba");
+    z = await bis((x) => x.offen === "partitur" && x.noten, "Stimme");
+    q = await quelle();
+    await s.click("#knopf-speichern");
+    const vorschlaege = await s.evaluate(() => ["titel", "stimme", "komponist"].map((f) => Array.from(document.querySelector(`#dialog-speichern [name=${f}]`).list.options).map((o) => o.value).join(", ")));
+    await s.click("#dialog-speichern button[value=nein]");
+    pruefen(vorschlaege[0].includes("Alte Kameraden") && vorschlaege[0].includes("Fuchsgraben-Polka") && vorschlaege[1] === "1. Flügelhorn, 2. Flügelhorn, Flügelhorn, Tenorhorn, Tuba" && vorschlaege[2] === "Karel Vacek",
+      `beim Speichern vorgeschlagen: ${vorschlaege.join(" / ")}`);
+    await s.click("#partitur-zurueck");
+    await bis((x) => x.offen === "bibliothek" && !x.stand && x.liste, "zurück");
+    pruefen(q.id === "p2" && z.titel === "Fuchsgraben Polka" && (await gruppe()).offen, "Stimme geöffnet; nach dem Zurückgehen ist das Stück noch aufgeklappt");
+    await s.click(".gruppe summary");
+    await s.fill("#bibliothek-suche", "Tuba fuchs");
+    z = await sicht();
+    const einzeln = !(await gruppe()) && z.feld;
+    await s.fill("#bibliothek-suche", "fuchsgraben");
+    g = await gruppe();
+    await s.fill("#bibliothek-suche", "");
+    pruefen(/^Fuchsgraben Polka Tuba · Karel Vacek /.test(einzeln) && g.offen && !(await gruppe()).offen, "Suche nach Stimme und Titel zeigt nur diese Stimme, Suche nach dem Titel klappt alle auf");
     await s.click("#bibliothek-zurueck");
     srv.kennwortOk = false;
     await s.click("#knopf-bibliothek");

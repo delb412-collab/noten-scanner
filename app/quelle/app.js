@@ -27,9 +27,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   Partitur.laufLaden();
   workerStarten();
   installHinweis();
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("sw.js").catch(() => { /* ohne Offline-Modus weiter */ });
-  }
+  offlineEinrichten();
 });
 
 function verbinden() {
@@ -587,6 +585,23 @@ function installHinweis() {
   let weg = false;
   try { weg = localStorage.getItem("hinweis-installieren") === "weg"; } catch (_) { /* egal */ }
   $("#installieren").classList.toggle("versteckt", !iphone || alsApp || weg);
+}
+
+/** Service Worker für den Betrieb ohne Netz. Er holt auch neue Fassungen der App; zu sehen sind sie erst nach dem Neuladen. */
+async function offlineEinrichten() {
+  const sw = navigator.serviceWorker;
+  if (!sw) return;
+  if (sw.controller) sw.addEventListener("controllerchange", () => $("#neue-fassung").classList.remove("versteckt"));
+  $("#knopf-neu-laden").addEventListener("click", () => location.reload());
+  try {
+    const anmeldung = await sw.register("sw.js");
+    let geprueft = Date.now();
+    document.addEventListener("visibilitychange", () => {     // auf dem Home-Bildschirm bleibt die App oft tagelang offen
+      if (document.visibilityState !== "visible" || Date.now() - geprueft < 3600000) return;
+      geprueft = Date.now();
+      anmeldung.update().catch(() => { /* kein Netz, beim nächsten Mal */ });
+    });
+  } catch (_) { /* ohne Offline-Modus weiter */ }
 }
 
 /* ---------- Speichern auf dem Gerät (IndexedDB) ---------- */

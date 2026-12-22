@@ -1357,9 +1357,21 @@ const Partitur = (() => {
     d.querySelector("[name=komponist]").value = P.meta.komponist || "";
     auswahl.value = P.meta.instrument;
     const offen = offeneTakte().length;
-    $("#speichern-hinweis").textContent = offen ? `Noch ${offen} Takt(e) nicht geprüft – du kannst trotzdem speichern und später korrigieren.` : "";
+    $("#speichern-hinweis").textContent = offen ? `Noch ${takteText(offen)} nicht geprüft – du kannst trotzdem speichern und später korrigieren.` : "";
     d.returnValue = "";
     d.showModal();
+    vorschlaegeFuellen();
+  }
+
+  const takteText = (n) => (n === 1 ? "1 Takt" : `${n} Takte`);
+
+  /** Was in der Bibliothek schon vorkommt, beim Eintippen vorschlagen: Gleich benannte Stimmen stehen dort beisammen. */
+  async function vorschlaegeFuellen() {
+    if (!bibliotheksListe.length) await listeHolen();
+    for (const feld of ["titel", "stimme", "komponist"]) {
+      const werte = new Set(bibliotheksListe.map((s) => String(s[feld] || "").trim()).filter(Boolean));
+      $("#vorschlaege-" + feld).replaceChildren(...Array.from(werte).sort((a, b) => a.localeCompare(b, "de", { numeric: true })).map((w) => new Option("", w)));
+    }
   }
 
   let speicherVorgang = null;       // läuft gerade ein Speichern? (Versprechen, das nie scheitert)
@@ -1444,10 +1456,15 @@ const Partitur = (() => {
     await vorgang("meta", "readwrite", (s) => { for (const k of weg) s.delete("stueck-" + k); });
   }
 
+  /** Neuen oder geänderten Eintrag in die Liste nehmen: zuletzt Geändertes zuerst. */
+  function listeErgaenzen(eintrag) {
+    bibliotheksListe = [eintrag, ...bibliotheksListe.filter((s) => s.id !== eintrag.id)].sort((a, b) => String(b.geaendert).localeCompare(String(a.geaendert)));
+  }
+
   /** daten: {meta, musicxml, takte} wie vom Server; meta steht auch in der Liste. */
   async function kopieMerken(sid, daten) {
     if (!bibliotheksListe.length) await listeHolen();
-    bibliotheksListe = [daten.meta, ...bibliotheksListe.filter((s) => s.id !== sid)].sort((a, b) => String(b.geaendert).localeCompare(String(a.geaendert)));
+    listeErgaenzen({ ...daten.meta, id: sid });
     kopien = [sid, ...kopien.filter((k) => k !== sid)];
     await kopienStreichen(kopien.slice(KOPIEN));
     await vorgang("meta", "readwrite", (s) => s.put(daten, "stueck-" + sid));
@@ -1465,7 +1482,9 @@ const Partitur = (() => {
     zeigen("#bibliothek");
     const feld = $("#bibliothek-liste");
     const stand = $("#bibliothek-stand");
+    const korb = $("#bibliothek-papierkorb").classList;
     stand.textContent = "";
+    korb.add("versteckt");
     if (!server().adresse) {
       feld.innerHTML = `<p class="hinweis">Für die Vereins-Bibliothek bitte in den Einstellungen den Server eintragen.</p>`;
       return;
@@ -1486,6 +1505,7 @@ const Partitur = (() => {
       await kopienStreichen(kopien.filter((k) => !da.has(k)));
       await listeMerken();
       stand.textContent = "";
+      korb.remove("versteckt");
       bibliothekZeichnen();
     } catch (fehler) {
       if (!alt || fehler.status) {                            // kein Netz ist verschmerzbar, ein falsches Kennwort nicht
@@ -1503,27 +1523,104 @@ const Partitur = (() => {
     return String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
   }
 
+  /** Nur die Wörter, zum Vergleichen: „Fuchsgraben-Polka“ und „Fuchsgraben Polka“ sind dasselbe Stück. */
+  function nurWorte(t) {
+    return vereinfachen(t).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  }
+
   function bibliothekZeichnen() {
-    const suche = vereinfachen($("#bibliothek-suche").value);
+    const suche = nurWorte($("#bibliothek-suche").value);     // jedes Wort muss vorkommen: „fuchsgraben tuba“
     const feld = $("#bibliothek-liste");
-    const liste = bibliotheksListe.filter((s) => !suche || vereinfachen(`${s.titel} ${s.stimme} ${s.komponist}`).includes(suche));
+    const liste = bibliotheksListe.filter((s) => {
+      const text = nurWorte(`${s.titel} ${s.stimme} ${s.komponist}`);
+      return suche.split(" ").every((wort) => text.includes(wort));
+    });
     if (!liste.length) {
       feld.innerHTML = `<p class="leer">${bibliotheksListe.length ? "Nichts gefunden." : "Noch keine Stücke in der Bibliothek."}</p>`;
       return;
     }
     feld.innerHTML = "";
+    const stuecke = new Map();                                // Titel -> Stimmen, zuletzt Geändertes zuerst
     for (const s of liste) {
-      const knopf = document.createElement("button");
-      knopf.type = "button";
-      knopf.className = "stueck";
-      const unsicher = Number(s.unsicher) > 0 ? `<span class="marke">${Number(s.unsicher)} Takt(e) ungeprüft</span>` : "";
-      knopf.innerHTML = `<strong>${textSicher(s.titel || "Ohne Titel")}</strong>
-        <span class="klein">${textSicher([s.stimme, s.komponist].filter(Boolean).join(" · "))}</span>
-        <span class="klein grau">${textSicher(datumText(s.geaendert))}</span>${unsicher}`;
-      knopf.disabled = ohneNetz && !kopien.includes(s.id);
-      knopf.addEventListener("click", () => stueckLaden(s.id));
-      feld.appendChild(knopf);
+      const titel = nurWorte(s.titel) || s.id;                // ohne Titel gehört nichts zusammen
+      stuecke.set(titel, [...(stuecke.get(titel) || []), s]);
     }
+    for (const [titel, stimmen] of stuecke) {
+      feld.appendChild(stimmen.length === 1 ? stueckKnopf(stimmen[0], stimmen[0].titel || "Ohne Titel", [stimmen[0].stimme, stimmen[0].komponist])
+        : gruppeZeichnen(titel, stimmen, !!suche));
+    }
+  }
+
+  function stueckKnopf(s, name, zusatz) {
+    const knopf = document.createElement("button");
+    knopf.type = "button";
+    knopf.className = "stueck";
+    const unsicher = Number(s.unsicher) > 0 ? `<span class="marke">${takteText(Number(s.unsicher))} ungeprüft</span>` : "";
+    knopf.innerHTML = `<strong>${textSicher(name)}</strong>
+      <span class="klein">${textSicher(zusatz.filter(Boolean).join(" · "))}</span>
+      <span class="klein grau">${textSicher(datumText(s.geaendert))}</span>${unsicher}`;
+    knopf.disabled = ohneNetz && !kopien.includes(s.id);
+    knopf.addEventListener("click", () => stueckLaden(s.id));
+    return knopf;
+  }
+
+  const offeneGruppen = new Set();                            // bleiben offen, wenn man aus einer Stimme zurückkommt
+
+  /** Mehrere Stimmen eines Stücks: ein Eintrag zum Aufklappen, darin nach Instrumenten geordnet. */
+  function gruppeZeichnen(schluessel, stimmen, gesucht) {
+    const g = document.createElement("details");
+    g.className = "gruppe";
+    g.open = gesucht || offeneGruppen.has(schluessel);
+    const komponist = (stimmen.find((s) => s.komponist) || {}).komponist;
+    const offen = stimmen.filter((s) => Number(s.unsicher) > 0).length;
+    const kopf = document.createElement("summary");
+    kopf.innerHTML = `<span class="gruppe-kopf"><strong>${textSicher(stimmen[0].titel)}</strong>
+      <span class="klein">${textSicher([`${stimmen.length} Stimmen`, komponist].filter(Boolean).join(" · "))}</span>${
+      offen ? `<span class="marke">${offen} davon mit ungeprüften Takten</span>` : ""}</span>`;
+    kopf.addEventListener("click", () => {                    // g.open ist hier noch der Zustand vor dem Tippen
+      if (g.open) offeneGruppen.delete(schluessel); else offeneGruppen.add(schluessel);
+    });
+    // „2. Flügelhorn“ -> „flugelhorn 2“: erst das Instrument, dann die Nummer
+    const ordnung = (s) => vereinfachen(s.stimme).replace(/^(\d+)\.?\s*(.*)$/, "$2 $1");
+    g.append(kopf, ...[...stimmen].sort((a, b) => ordnung(a).localeCompare(ordnung(b), "de", { numeric: true }))
+      .map((s) => stueckKnopf(s, s.stimme || "Ohne Angabe der Stimme", [])));
+    return g;
+  }
+
+  async function papierkorbOeffnen() {
+    const feld = $("#papierkorb-liste");
+    const hinweis = (t) => { feld.innerHTML = `<li class="klein">${textSicher(t)}</li>`; };
+    hinweis("Wird geladen …");
+    $("#dialog-papierkorb").showModal();
+    try {
+      const weg = await json("/api/papierkorb");
+      if (weg.length) feld.innerHTML = "";
+      else hinweis("Der Papierkorb ist leer.");
+      for (const s of weg) {
+        const li = document.createElement("li");
+        li.innerHTML = `<span>${textSicher([s.titel || "Ohne Titel", s.stimme].filter(Boolean).join(" – "))}<small>gelöscht am ${textSicher(datumText(s.geloescht))}</small></span>`;
+        const knopf = document.createElement("button");
+        knopf.type = "button";
+        knopf.className = "knopf";
+        knopf.textContent = "Zurückholen";
+        knopf.setAttribute("aria-label", `„${s.titel}“ zurückholen`);
+        knopf.addEventListener("click", async () => {
+          knopf.disabled = true;
+          try {
+            const { eintrag } = await json(`/api/bibliothek/${encodeURIComponent(s.id)}/zurueckholen`, { method: "POST" });
+            knopf.replaceWith("✓ wieder da");
+            listeErgaenzen(eintrag);
+            await listeMerken();
+            bibliothekZeichnen();
+          } catch (fehler) {
+            knopf.disabled = false;
+            li.querySelector("small").textContent = fehler.message;
+          }
+        });
+        li.appendChild(knopf);
+        feld.appendChild(li);
+      }
+    } catch (fehler) { hinweis(fehler.message); }
   }
 
   function ausBibliothek(sid, daten) {
@@ -1577,7 +1674,7 @@ const Partitur = (() => {
   async function loeschen() {
     const { marke, quelle } = P;
     if (!quelle || quelle.art !== "bibliothek") return;
-    if (!(await fragen(`„${P.meta.titel}“ aus der Vereins-Bibliothek löschen? Das gilt für alle im Verein.`, "Löschen"))) return;
+    if (!(await fragen(`„${P.meta.titel}“ aus der Vereins-Bibliothek löschen? Das gilt für alle im Verein. Aus dem Papierkorb der Bibliothek lässt es sich 30 Tage lang zurückholen.`, "Löschen"))) return;
     try {
       await anfrage("/api/bibliothek/" + encodeURIComponent(quelle.id), { method: "DELETE" });
       melden("Gelöscht.");
@@ -1684,6 +1781,7 @@ const Partitur = (() => {
       spieler.vorbereiten().catch(() => { /* der Stopp-Knopf hilft */ });
     });
     $("#bibliothek-suche").addEventListener("input", bibliothekZeichnen);
+    $("#bibliothek-papierkorb").addEventListener("click", papierkorbOeffnen);
     $("#partitur-noten").addEventListener("click", taktAusKlick);
     $("#knopf-abspielen").addEventListener("click", () => abspielen());
     const metronom = (an) => {

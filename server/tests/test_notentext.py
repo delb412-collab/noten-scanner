@@ -118,6 +118,17 @@ def test_texte_in_mehrtaktpausen_bleiben_sichtbar():
     assert "Lento" in svg and "dolce" in svg and 'class="reh' in svg
 
 
+def test_abstand_vor_der_metronomnote():
+    import satz
+    angabe = ('<direction><direction-type><words>Allegro</words></direction-type><direction-type><metronome>'
+              '<beat-unit>quarter</beat-unit><per-minute>126</per-minute></metronome></direction-type></direction>')
+    xml = ('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name/></score-part></part-list><part id="P1">'
+           f'<measure number="1">{ANGABEN}{angabe}{_text("dolce")}{_note("C", "whole")}</measure></part></score-partwise>')
+    neu = satz.fuer_verovio(xml)
+    assert [w.text for w in ET.fromstring(neu).iter("words")] == ["Allegro\u00a0", "dolce"]
+    assert satz.fuer_verovio(neu) == neu                         # nichts mehr zu tun
+
+
 def test_stimme_steht_unter_dem_titel():
     import satz
     xml = ('<score-partwise version="4.0"><work><work-title>Marsch</work-title></work><part-list><score-part id="P1">'

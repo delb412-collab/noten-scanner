@@ -211,8 +211,22 @@ def test_hf_ablage_mit_attrappe(tmp_path, monkeypatch):
     with pytest.raises(LocalEntryNotFoundError):
         ablage.HFAblage("verein/noten-bibliothek", "tok", cache=str(tmp_path / "cache"))
     offline["an"] = False
-    b.loeschen(sid)
-    assert b.liste() == [] and not any(k.startswith("stuecke/") for k in dateien)
+    b.loeschen(sid)                                      # Papierkorb: noch alles da, nur nicht mehr in der Liste
+    assert b.liste() == [] and [m["titel"] for m in b.papierkorb()] == ["Polka"] and f"stuecke/{sid}/seite_0.png" in dateien
+    for nicht_mehr in (b.laden, b.loeschen, lambda s: b.speichern({}, "<x/>", None, s)):
+        with pytest.raises(KeyError):
+            nicht_mehr(sid)
+    c = ablage.HFAblage("verein/noten-bibliothek", "tok", cache=str(tmp_path / "cache"))   # Neustart
+    assert c.zurueckholen(sid) == c.liste()[0] and c.papierkorb() == [] and c.laden(sid)[1] == "<score2/>"
+    with pytest.raises(KeyError):
+        c.zurueckholen(sid)
+    zweites = c.speichern({"titel": "Marsch"}, "<m/>", None)["id"]
+    c.loeschen(sid)
+    monkeypatch.setattr(ablage, "PAPIERKORB_TAGE", -1)   # als wären die 30 Tage um
+    assert c.papierkorb() == []
+    c.loeschen(zweites)                                  # räumt Abgelaufenes auf
+    assert not any(k.startswith(f"stuecke/{sid}/") for k in dateien) and f"stuecke/{zweites}/stueck.musicxml" in dateien
+    assert list(json.loads(dateien["index.json"])) == [zweites]
     with pytest.raises(KeyError):
         b.laden("../x")
 
@@ -244,7 +258,19 @@ def test_bibliothek_heilt_sich_selbst(tmp_path, monkeypatch):
     with pytest.raises(KeyError):                                       # Eintrag ohne Ordner: „nicht gefunden“, löschbar
         c.laden("20250101-weg")
     c.loeschen("20250101-weg")
-    assert len(c.liste()) == 3
+    assert len(c.liste()) == 3 and c.papierkorb() == []
+
+    # Gelöschtes bleibt im Papierkorb, auch wenn das Inhaltsverzeichnis verloren geht; nach 30 Tagen ist es weg
+    c.loeschen(ids[2])
+    index.unlink()
+    d = ablage.LokaleAblage(str(tmp_path))
+    assert [m["id"] for m in d.papierkorb()] == [ids[2]] and len(d.liste()) == 2
+    assert (tmp_path / "stuecke" / ids[2] / "seite_1.png").exists()
+    monkeypatch.setattr(ablage, "PAPIERKORB_TAGE", -1)
+    d = ablage.LokaleAblage(str(tmp_path))                              # der nächste Start räumt auf
+    assert not (tmp_path / "stuecke" / ids[2]).exists() and ids[2] not in index.read_text(encoding="utf-8")
+    assert d.papierkorb() == [] and len(d.liste()) == 2
+    monkeypatch.undo()
 
     # weniger Seiten als vorher: überzählige Bilder verschwinden, die übrigen sind die neuen
     c.speichern({"titel": "Marsch 0"}, "<x>neu</x>", [PNG + b"neu"], ids[0])
@@ -566,6 +592,31 @@ def test_zwei_bearbeiter(client):
     seiten = client.post(f"/api/bibliothek/{sid}/seiten", headers=KOPF, files=[("seiten", ("s.png", PNG, "image/png"))]).json()
     assert client.get(f"/api/bibliothek/{sid}", headers=KOPF).json()["musicxml"] == "<x>3</x>"       # Noten unberührt
     assert speichern(seiten["eintrag"]["geaendert"], "<x>4</x>", sid).status_code == 200
+
+
+def test_papierkorb(client):
+    """Löschen gilt für den ganzen Verein – deshalb lässt es sich 30 Tage lang rückgängig machen."""
+    neu = client.post("/api/bibliothek", headers=KOPF, json={"titel": "Polka", "stimme": "Tuba", "musicxml": "<x/>", "takte": [{"nr": 1}]}).json()
+    sid = neu["id"]
+    client.post(f"/api/bibliothek/{sid}/seiten", headers=KOPF, files=[("seiten", ("s.png", PNG, "image/png"))])
+    vorher = client.get(f"/api/bibliothek/{sid}", headers=KOPF).json()
+    assert client.get("/api/papierkorb", headers=KOPF).json() == []
+    assert client.post(f"/api/bibliothek/{sid}/zurueckholen", headers=KOPF).status_code == 404          # nicht gelöscht
+    assert client.delete(f"/api/bibliothek/{sid}", headers=KOPF).status_code == 200
+    assert client.get("/api/bibliothek", headers=KOPF).json() == []
+    assert client.get(f"/api/bibliothek/{sid}", headers=KOPF).status_code == 404
+    assert client.delete(f"/api/bibliothek/{sid}", headers=KOPF).status_code == 404
+    # wer es noch offen hat und speichert, legt es neu an (die App macht das bei 404 von selbst)
+    assert client.post(f"/api/bibliothek?sid={sid}", headers=KOPF, json={"titel": "Polka", "musicxml": "<y/>"}).status_code == 404
+    korb = client.get("/api/papierkorb", headers=KOPF).json()
+    assert [(m["id"], m["titel"], m["stimme"]) for m in korb] == [(sid, "Polka", "Tuba")] and korb[0]["geloescht"]
+    # nur mit Kennwort
+    assert client.get("/api/papierkorb").status_code == 401 and client.post(f"/api/bibliothek/{sid}/zurueckholen").status_code == 401
+    zurueck = client.post(f"/api/bibliothek/{sid}/zurueckholen", headers=KOPF).json()
+    assert zurueck["eintrag"] == vorher["meta"] and "geloescht" not in zurueck["eintrag"]
+    assert client.get(f"/api/bibliothek/{sid}", headers=KOPF).json() == vorher
+    assert client.get(f"/api/bibliothek/{sid}/seite/0", headers=KOPF).content == PNG
+    assert client.get("/api/papierkorb", headers=KOPF).json() == []
 
 
 def test_seitenbilder_schon_weggeraeumt(client):

@@ -43,6 +43,12 @@ und ergänzt eigene Prüfungen:
   Stücke auf einer Notenlinie, Hilfslinien, Bogenenden, Punktreihen und Textpunkte („rit.“),
   der Punkt einer Fermate, die Zahl einer Triolenklammer. Den Keil entscheidet das Bild nicht
   (alte Drucke haben echte Keile, Fotos lassen Punkte länglich aussehen); Fermaten bleiben bei homr
+- Kreuz-Notenköpfe (Stampfen, Klatschen; `kreuzkopf_bei`): homr liest dort eine gewöhnliche Note.
+  An jeder Note wird geprüft, ob im Bild ein Kreuz steht (Tinte auf beiden Diagonalen bis in die
+  Ecken, leere Ränder, kein Nachbarkopf); dann bekommt sie die Kopfform `<notehead>x</notehead>`
+- Notenlage: Wo eine Note im Bild steht, weiß homr nur ungefähr (Aufmerksamkeit des Decoders). Je
+  Zeile werden die Noten den Köpfen der Notenkopf-Maske zugeordnet; alle Prüfungen am Bild werden
+  dadurch genauer
 - Wiederholungszeichen und Volta-Klammern am Bild (`wiederholungen_suchen`, `volten_suchen`): homr
   schreibt den Wiederholungsanfang an den rechten Rand eines eigenen Takts (der Notensatz zeigt
   dann ein Wiederholungsende), übersieht Zeichen und nummeriert Volten falsch. Gesucht wird der
@@ -59,6 +65,16 @@ und ergänzt eigene Prüfungen:
   Überschrift wie „Anmerkung“ mit Fließtext darunter), Zahlen und einzelne Buchstaben. Der größte Text über den Noten ist der Titel, ein Text mit einem
   Instrumentennamen die Stimme; daraus wird die Stimmung fürs Transponieren abgeleitet
   (`ZUSTAND["kopf"]`, der Server gibt es als `vorschlag` weiter)
+- Metronomangaben (`metronome_suchen`): Die Texterkennung liest aus „♩ = 126“ nur „= 126“ oder „J = 126“.
+  Ausgangspunkt ist deshalb das „=“: links davon steht die Note. Ob Halbe, Viertel oder Achtel und ob
+  punktiert, entscheidet das Bild (Kopf hohl oder voll, Fähnchen, Punkt), auch in Klammern. In die
+  Noten kommt `<metronome>` mit `<sound tempo>`. Ist die Note nicht klar, gilt die Zählzeit der
+  Taktart, und der Server markiert den Takt als unsicher
+- Sprungzeichen (`segno_suchen`, `coda_suchen`, `sprung_art`): Coda-Kopf (dünn und fett), das alte
+  Segno in der Zeile und das heutige darüber werden an ihrer Form gefunden. Sie und Texte wie „Fine“,
+  „D.C. al Fine“, „zur Coda“ bekommen ihre Bedeutung fürs Abspielen (`<sound>`)
+- Gabeln (`gabeln_suchen`): zwei dünne gerade Striche, die an einer Spitze zusammenlaufen, werden als
+  `<wedge>` von der ersten bis zur letzten Note darüber gesetzt
 - Offene Bindebögen (`boegen_richten`): homr liest jede Zeile für sich; ein Bogen über den
   Zeilenwechsel verliert sein Ende, und der Notensatz zieht ihn dann bis zur nächsten losen
   Marke über die halbe Seite. Ein offener Bogen wird so lang wie die geschlossenen Bögen an
@@ -70,6 +86,8 @@ und ergänzt eigene Prüfungen:
 - Balken nach Taktart, damit Hälse einer Gruppe in dieselbe Richtung zeigen (`neusatz.py`)
 - Alle Prüfungen am Bild sind eine Zugabe: schlagen sie fehl (z. B. Texterkennung nicht
   verfügbar), läuft die Erkennung ohne sie weiter und vermerkt es im Protokoll
+- `kerne.py` stellt die Rechen-Fäden auf die Kerne ein, die der Container wirklich bekommt: Sonst
+  bremsen sie sich gegenseitig aus (gemessen 25 bis 37 statt 20 Sekunden je Seite)
 
 Messung (`pruefstand.py`, Noten mit Tonhöhe, Vorzeichen und Wert; Faulenzer zählen als „simile“):
 fünf Entwicklungsseiten 99,5 %, eine neue, nie zum Entwickeln benutzte Seite („Lummerland“) vorher
@@ -92,9 +110,15 @@ sind nicht einzeln ausgezählt; beim Durchsehen fielen Lesefehler der Texterkenn
 „preterablty“) und Stichnoten-Hinweise, die mitgelesen werden („Th., Hr.“). Offene Bindebögen: 10
 geschlossen, 2 lose Marken entfernt.
 
-**Wichtig zur Einordnung:** Alle Bild-Regeln (Artikulation, Wiederholungen, Volten, Texte, Bögen)
+Kreuz-Notenköpfe und Metronomangaben sind auf künstlich gesetzten Seiten ausgezählt, sauber und als
+nachgestelltes Handyfoto: Kreuzköpfe 240 von 240 und 236 von 240 (fünf Notenschriften, keine
+Fehlfunde), Metronomangaben 60 von 60 (Leipzig, Bravura, Petaluma). Bei kleinerem oder beschädigtem
+Druck waren höchstens 3 von 60 Metronomangaben falsch, die übrigen richtig oder als unklar markiert.
+
+**Wichtig zur Einordnung:** Die Bild-Regeln für Artikulation, Wiederholungen, Volten, Texte und Bögen
 sind an diesen sechs Seiten entwickelt und an denselben Seiten gemessen. Eine unabhängige
 Prüfseite gibt es dafür nicht; auf anderen Notenschriften werden die Zahlen schlechter sein.
+Kreuzköpfe, Sprungzeichen, Gabeln und Metronomangaben sind an echten Seiten noch nicht ausgezählt.
 
 Wegen homr steht dieser Teil unter der **AGPL-3.0**.
 

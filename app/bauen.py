@@ -41,10 +41,15 @@ def verovio_holen() -> Path:
     return VEROVIO_DATEI
 
 
+def server_adresse() -> str:
+    return os.environ.get("SERVER_ADRESSE", "")
+
+
 def version() -> str:
     text = (PROJEKT / "notenscanner" / "__init__.py").read_text(encoding="utf-8")
     basis = re.search(r'__version__ = "([^"]+)"', text).group(1)
-    pruefsumme = hashlib.sha256()
+    # Die Server-Adresse gehört dazu: Ändert sich nur sie, muss das auch auf Handys ankommen, die die App schon haben
+    pruefsumme = hashlib.sha256(f"{server_adresse()} {VEROVIO_VERSION}".encode())
     for datei in sorted(QUELLE.iterdir()) + [PROJEKT / "notenscanner" / m for m in MODULE]:
         if datei.is_file():
             pruefsumme.update(datei.read_bytes())
@@ -74,7 +79,7 @@ def bauen() -> Path:
     for datei in QUELLE.iterdir():
         if datei.suffix in {".html", ".js", ".css", ".webmanifest"}:
             text = (datei.read_text(encoding="utf-8").replace("__VERSION__", v).replace("__VEROVIO__", VEROVIO_VERSION)
-                    .replace("__SERVER__", os.environ.get("SERVER_ADRESSE", "")))
+                    .replace("__SERVER__", server_adresse()))
             (ZIEL / datei.name).write_text(text, encoding="utf-8")
     with zipfile.ZipFile(ZIEL / "notenscanner.zip", "w", zipfile.ZIP_DEFLATED) as archiv:
         for modul in MODULE:

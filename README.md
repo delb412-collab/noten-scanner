@@ -72,7 +72,9 @@ knapp, wiederholt die App die Seite automatisch mit 200 dpi.
 **Veröffentlichen/aktualisieren:** Die App liegt in `app/`. Bei jedem Hochladen auf
 GitHub (Branch `main`) baut `.github/workflows/pages.yml` sie automatisch und
 veröffentlicht sie über GitHub Pages (einmalig unter *Settings → Pages → Source:
-GitHub Actions* einschalten). Lokal bauen: `python app/bauen.py` → Ordner `app/www`,
+GitHub Actions* einschalten). Handys, die die App schon haben, holen die neue Fassung von selbst;
+auf der Startseite erscheint dann „Neue Fassung der App“ mit dem Knopf **„Jetzt laden“**.
+Lokal bauen: `python app/bauen.py` → Ordner `app/www`,
 der sich auch auf jeden anderen Webspace mit https hochladen lässt.
 
 ## Noten erkennen, korrigieren, anhören, transponieren – Vereins-Bibliothek
@@ -81,54 +83,70 @@ Aus den bereinigten Seiten kann die App die Noten **lesen und neu setzen** (ähn
 neumascan, aber auf dem eigenen Vereins-Server und ohne Kosten pro Seite):
 
 1. Nach dem Fotografieren **„🎼 Noten erkennen und neu setzen“** tippen. Die Seiten gehen an
-   den Vereins-Server; nach etwa einer halben bis einer Minute pro Seite erscheint die Partitur.
+   den Vereins-Server; nach etwa einer halben Minute pro Seite erscheint die Partitur, ein Balken
+   zeigt den Fortschritt. Das Handy darf man solange weglegen oder ein anderes Stück öffnen: Der
+   Server rechnet weiter, die fertigen Noten warten auf der Startseite.
    **Titel, Stimme und Instrument** liest der Server aus dem Kopf der ersten Seite; wer selbst
    einen Namen eintippt, behält seinen. Ändern lässt sich beides beim Speichern.
 2. **Takte prüfen:** Takte, bei denen die Erkennung unsicher war oder die Taktlänge nicht
    stimmt, sind **gelb** hinterlegt, automatisch korrigierte **blau**. Einen Takt antippen
    zeigt das **Original aus dem Foto** und darunter die gelesene Fassung. Jede Note lässt sich
    ändern (höher/tiefer, ♭ ♮ ♯, Notenwert, Punkt, Triole, Pause, einfügen, löschen, dazu
-   Staccato, Tenuto, Akzent, Marcato, Keil und Fermate an- und ausschalten); die
+   Staccato, Tenuto, Akzent, Marcato, Keil, Fermate und der Kreuz-Notenkopf für Stampfer); die
    Taktprüfung meldet sofort, ob der Takt aufgeht. „✓ Stimmt so“ nimmt die Markierung weg.
    Der Original-Ausschnitt zeigt den ganzen Takt mit beiden Taktstrichen. Fehlt ein Takt oder
    ist einer zu viel: **„+ Takt danach“** und **„Takt löschen“**; bei einer Mehrtaktpause lässt
    sich die Länge mit − und + ändern. **„Text …“** zeigt die Textangaben und Studierzeichen des
-   Takts – löschen oder neue eintragen („Trio“, „rit.“, „D.C. al Fine“; ein einzelner
-   Großbuchstabe oder eine Zahl wird ein eingerahmtes Studierzeichen).
-3. **▶ Abspielen:** Das Stück erklingt (klingende Tonhöhe des Instruments), die gespielte
-   Note wird rot markiert; Staccato klingt kurz, Akzente lauter. **Wiederholungen und Volten
-   werden mitgespielt.** Während des Abspielens einen Takt antippen springt dorthin; im
-   Takt-Fenster startet „▶ Ab hier“ ab diesem Takt. Tempo unter „⋯“.
+   Takts – löschen oder neue eintragen („Trio“, „rit.“; ein einzelner Großbuchstabe oder eine
+   Zahl wird ein eingerahmtes Studierzeichen, „Tempo 96“ eine Metronomangabe). Auch Segno, Coda,
+   „D.C. al Fine“ und Crescendo-/Decrescendo-Gabeln lassen sich dort setzen.
+3. **▶ Abspielen:** Das Stück erklingt in der klingenden Tonhöhe des Instruments, die gespielte
+   Note wird rot markiert. Das **Tempo** kommt vom Blatt („♩ = 126“, „Allegro“, auch Wechsel
+   mitten im Stück) und lässt sich beim Spielen verstellen; ein **Metronom** und ein
+   **vorgezählter Takt** lassen sich dazuschalten (unter „⋯“). **Wiederholungen, Volten und Sprünge**
+   (D.C., D.S., Fine, Coda) werden befolgt; unter den Noten steht, in welcher Reihenfolge die Takte
+   drankommen. Dynamik (pp bis ff, Gabeln), Staccato, Akzente, Haltebögen, Vorschläge und Stampfer
+   sind zu hören. Während des Abspielens einen Takt antippen springt dorthin; im Takt-Fenster
+   startet „▶ Ab hier“ ab diesem Takt.
 4. **Transponieren:** „Diese Stimme ist für …“ (z. B. B-Trompete) und „Anzeigen für …“
    (z. B. Es-Horn, Horn in F, Posaune im Bassschlüssel). Die Lage im Notensystem wird
    automatisch passend gewählt.
 5. **PDF:** sauber gesetzt (A4), auch transponiert. Unter „⋯“ zusätzlich **MusicXML** für MuseScore.
 6. **Speichern:** legt das Stück in der **Vereins-Bibliothek** ab (Titel, Stimme, Instrument,
    Komponist). Alle Mitglieder mit dem Vereinskennwort können dort suchen, öffnen, anhören,
-   transponieren und drucken (📚 oben in der App).
+   transponieren und drucken (📚 oben in der App). Mehrere Stimmen eines Stücks stehen unter
+   einem gemeinsamen Eintrag. Die Liste und die zuletzt geöffneten Stücke (bis zu 60) bleiben auf
+   dem Handy und lassen sich **auch ohne Netz** öffnen, etwa im Probenraum. Haben zwei Leute
+   dasselbe Stück bearbeitet, fragt die App, bevor eine Fassung die andere ersetzt. Gelöschtes
+   liegt 30 Tage im **Papierkorb** und lässt sich zurückholen.
 
 Die Erkennung baut auf [homr](https://github.com/liebharc/homr) auf und ergänzt eigene
 Prüfungen (Taktlänge je Taktart, Taktwechsel, Schlüssel, Tonartwechsel, Vorzeichen bis Taktende,
-Faulenzer, Mehrtaktpausen, Pausenform, Artikulationen, Wiederholungen, Volten und Texte am Bild,
-Gegenprobe am Bild). Auf 5 Testseiten des
+Faulenzer, Mehrtaktpausen, Pausenform, Artikulationen, Wiederholungen, Volten, Sprungzeichen, Gabeln
+und Texte am Bild, Gegenprobe am Bild). Auf 5 Testseiten des
 Vereins: 99,5 % der Noten richtig (homr allein: 91,7 %). Diese Seiten wurden auch zum Entwickeln benutzt; eine
 neue Seite („Lummerland“) lag vor der Anpassung bei 92,6 %, danach bei 99,3 % – auf ganz neuen
 Seiten ist trotzdem mit Fehlern zu rechnen, deshalb die Prüf- und Korrekturfunktion.
 **Faulenzer** (Takt-Wiederholungszeichen, auch über zwei Takte) werden erkannt und beim Abspielen
 mitgespielt. **Staccato, Tenuto und Akzente** werden am Bild nachgeprüft (homr verwechselt Punkt und
 Strich oft): auf einer Testseite 100 % statt 76 %, auf dem Lummerland-Foto 95 % statt 60 %; was
-fehlt, lässt sich im Takt-Editor mit einem Tippen setzen. Sonderzeichen wie der Stampfer werden
-noch nicht erkannt.
+fehlt, lässt sich im Takt-Editor mit einem Tippen setzen. **Stampfer** (Notenköpfe in Kreuzform)
+werden ebenfalls am Bild erkannt: 240 von 240 auf gesetzten Prüfseiten in fünf Notenschriften, 236
+von 240 auf nachgestellten Handyfotos davon.
 
 **Wiederholungszeichen und Volta-Klammern** werden am Bild gelesen (dicker Taktstrich mit zwei
 Punkten, Klammerlinie mit Haken und Zahl); homr allein setzte den Wiederholungsanfang auf die
 falsche Seite des Takts und übersah Klammern. Auf den vier Testseiten mit Wiederholungen stimmen
 jetzt alle 55 Zeichen und Klammern (vorher 33). **Textangaben** („Trio“, „Fine“, „D.C. al Fine“,
 „dolce“, Tempo) und **eingerahmte Studierzeichen** (A, B, C … oder Taktzahlen) liest eine
-Texterkennung mit und setzt sie an ihren Takt. Sprünge wie „D.C. al Fine“ stehen als Text da,
-werden beim Abspielen aber noch nicht befolgt. **Bindebögen**, denen homr Anfang oder Ende
+Texterkennung mit und setzt sie an ihren Takt. **Segno, Coda** und Sprünge wie „D.C. al Fine“
+bekommen dabei ihre Bedeutung fürs Abspielen. Bei **Metronomangaben** („Allegro ♩ = 126“) entscheidet
+das Bild, welche Note vor dem „=“ steht (60 von 60 auf gesetzten Prüfseiten in drei Notenschriften,
+sauber und als nachgestelltes Handyfoto). **Crescendo- und Decrescendo-Gabeln** werden an ihren zwei
+zusammenlaufenden Strichen erkannt. An echten Vereinsseiten sind Stampfer, Sprungzeichen, Gabeln
+und Metronomangaben noch nicht ausgezählt. **Bindebögen**, denen homr Anfang oder Ende
 verloren hat (oft am Zeilenwechsel), werden nach dem Muster gleich gebauter Takte geschlossen
-oder entfernt – sonst zöge der Notensatz einen Bogen über die halbe Seite. Alle diese Regeln
+oder entfernt – sonst zöge der Notensatz einen Bogen über die halbe Seite. Die übrigen Regeln
 sind an denselben sechs Seiten abgestimmt, an denen sie gemessen wurden; bei anderen
 Notenschriften ist mit Fehlfunden zu rechnen (falsche Texte lassen sich unter „Text …“ löschen).
 
@@ -283,10 +301,11 @@ app/
 │                    partitur.js (Erkennung, Korrektur, Abspielen, Bibliothek), notenxml.js
 │                    (MusicXML bearbeiten), instrumente.js (Transposition), klang.js (Web Audio)
 ├── bauen.py         baut die App nach app/www (holt Verovio 6.4.0 von npm)
-└── test/            Browser-Tests (Playwright): test.js, test_partitur.js, test_notenxml.js,
-                     test_takte.js, test_texte.js, test_faulenzer.js, test_artikulation.js
+└── test/            Browser-Tests (Playwright): alle.py startet sie nebeneinander, je Thema eine
+                     Datei test_….js; test_partitur.js prüft die ganze Kette mit einem echten Server
 notenleser/          Notenerkennung: homr + eigene Prüfungen (notenleser.py, bildpruefung.py),
-                     Prüfstand mit Grundwahrheit (pruefstand.py), Werkzeuge zur Fehlersuche
+                     Einstellungen fürs Rechnen (kerne.py), Prüfstand mit Grundwahrheit
+                     (pruefstand.py), Werkzeuge zur Fehlersuche
 server/              Vereins-Server (FastAPI): app.py, erkennung.py, satz.py (PDF), ablage.py
                      (Bibliothek als Ordner – bei Google ein Cloud-Storage-Eimer), Dockerfile,
                      cloudrun_einrichten.sh + GOOGLE_CLOUD.md (Google Cloud Run), tests/
@@ -303,7 +322,9 @@ Tests (erzeugen künstliche Notenblätter und simulieren Handyfotos mit Perspekt
 Schatten, Rauschen, Kopierflecken und Bleistift):
 ```
 pip install pytest
-python -m pytest tests
+python -m pytest tests                        # Bereinigung und Bildprüfung
+cd server && python -m pytest tests           # Server (dazu requirements.txt installieren)
+python app/test/alle.py                       # Handy-App im Browser (braucht Node und Playwright)
 ```
 `tests/testdaten.py` kann mit `verovio` und `cairosvg` zusätzlich echte Notensätze
 rendern. Mit `--zwischenschritte` speichert das Programm die einzelnen

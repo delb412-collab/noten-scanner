@@ -7,6 +7,7 @@ const VERSION = "__VERSION__";
 const APP_CACHE = "noten-scanner-app-" + VERSION;
 const PY_CACHE = "noten-scanner-pyodide-0.27.7";
 const VEROVIO_CACHE = "noten-scanner-verovio-__VEROVIO__";
+const CACHES = [APP_CACHE, PY_CACHE, VEROVIO_CACHE];
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 const APP_DATEIEN = [
   "./", "index.html", "manifest.webmanifest",
@@ -25,7 +26,7 @@ self.addEventListener("install", (ereignis) => {
 self.addEventListener("activate", (ereignis) => {
   ereignis.waitUntil(caches.keys()
     .then((namen) => Promise.all(namen
-      .filter((name) => name.startsWith("noten-scanner-app-") && name !== APP_CACHE)
+      .filter((name) => name.startsWith("noten-scanner-") && !CACHES.includes(name))
       .map((name) => caches.delete(name))))
     .then(() => self.clients.claim()));
 });
@@ -46,7 +47,14 @@ async function ausCacheOderNetz(name, anfrage) {
   const cache = await caches.open(name);
   const treffer = await cache.match(anfrage);
   if (treffer) return treffer;
-  const antwort = await fetch(anfrage);
-  if (antwort.ok || antwort.type === "opaque") cache.put(anfrage, antwort.clone());
-  return antwort;
+  try {
+    const antwort = await fetch(anfrage);
+    if (antwort.ok || antwort.type === "opaque") cache.put(anfrage, antwort.clone());
+    return antwort;
+  } catch (fehler) {
+    // Ohne Netz, und die noch offene Seite ist älter als der Zwischenspeicher: lieber die neuere Datei als gar keine
+    const aehnlich = await cache.match(anfrage, { ignoreSearch: true });
+    if (aehnlich) return aehnlich;
+    throw fehler;
+  }
 }
