@@ -384,6 +384,44 @@ def test_gabeln_vom_bild_an_die_noten():
     assert any("Gabeln am Bild gelesen: 2× Crescendo, 2× Decrescendo" in z for z in nl.ZUSTAND["protokoll"]), nl.ZUSTAND["protokoll"]
 
 
+def test_gabel_ueber_den_zeilenwechsel_an_die_noten():
+    """Ein Crescendo ab Takt 4, das in der nächsten Zeile bis zur 3. Note von Takt 5 weiterläuft, ist eine Gabel. Hat die
+    Erkennung in der zweiten Zeile keine Noten, endet sie am Ende der ersten."""
+    pytest.importorskip("homr")
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    sys.path.insert(0, os.path.join(HIER, "..", "..", "tests"))
+    import test_bildpruefung as zeichnen
+    import bildpruefung as bp
+    import notenleser as nl
+    bild = np.full((2000, 2000), 255, np.uint8)
+    for y0 in ZEILEN[:2]:
+        for k in range(5):
+            cv2.line(bild, (80, y0 + k * AB), (1920, y0 + k * AB), 0, 2)
+        for x in STRICHE:
+            cv2.line(bild, (x, y0), (x, y0 + 4 * AB), 0, 2)
+    _, lage = _viertel_takte()
+    zeichnen._gabel(bild, lage[(4, 1)] - 10, 1905, ZEILEN[0] + 7 * AB, 0.6 * AB, crescendo=True)
+    zeichnen._gabel_offen(bild, lage[(5, 1)] - 10, lage[(5, 3)] - 8, ZEILEN[1] + 7 * AB, 0.4 * AB, 1.1 * AB)
+    seite = bp.Seite(bild)
+
+    def setzen(wurzel):
+        nl.ZUSTAND.update(protokoll=[], seite=seite, kopf={})
+        folge = {}
+        for takt in nl.gabeln_einsetzen(wurzel).iter("measure"):
+            folge[int(takt.get("number"))] = " ".join(
+                "N" if el.tag == "note" else {"crescendo": "<", "diminuendo": ">", "stop": "|"}[el.find("direction-type/wedge").get("type")]
+                for el in takt if el.tag in ("note", "direction"))
+        return {nr: f for nr, f in folge.items() if f != "N N N N"}
+    assert setzen(_viertel_takte()[0]) == {4: "< N N N N", 5: "N N | N N"}
+    assert any("1× Crescendo" in z for z in nl.ZUSTAND["protokoll"])
+    wurzel = _viertel_takte()[0]
+    teil = wurzel.find("part")
+    for takt in teil.findall("measure")[4:]:
+        teil.remove(takt)
+    assert setzen(wurzel) == {4: "< N N N N |"}
+
+
 def test_notenlage_nach_den_koepfen_im_bild():
     """homrs Lage einer Note (aus der Aufmerksamkeit des Decoders) kann mehrere Linienabstände danebenliegen.
     Nachgeschärft wird sie an den Köpfen der Notenkopf-Maske auf der Tonhöhe der Note – in der Reihenfolge
@@ -432,6 +470,21 @@ def _laut_folge(wurzel):
                  for el in takt if el.tag == "note" or el.tag == "direction"]
         folge[int(takt.get("number"))] = "|".join(teile)
     return folge
+
+
+def test_schlussstrich_duenn_und_dick():
+    """homr schreibt jeden Schlussstrich als zwei dicke Striche. Richtig ist dünn-dick – auch damit der kürzere letzte Takt
+    vor „Fine“ (Auftakt im nächsten Teil) nicht als unsicher gilt."""
+    pytest.importorskip("homr")
+    import notenleser as nl
+    from homr.transformer.vocabulary import EncodedSymbol
+    from homr.music_xml_generator import XmlGeneratorArguments, generate_xml
+    n = lambda: EncodedSymbol("note_4", "C5", "_", "_", "_", "upper")
+    zeichen = ([EncodedSymbol("clef_G2"), EncodedSymbol("keySignature_0"), EncodedSymbol("timeSignature/4")]
+               + [n() for _ in range(4)] + [EncodedSymbol("barline")] + [n() for _ in range(3)] + [EncodedSymbol("bolddoublebarline")]
+               + [n()] + [EncodedSymbol("doublebarline")] + [n() for _ in range(4)] + [EncodedSymbol("bolddoublebarline")])
+    wurzel = generate_xml(XmlGeneratorArguments(), [zeichen], "")
+    assert [t.findtext("barline/bar-style") for t in wurzel.iter("measure")][:4] == [None, "light-heavy", "light-light", "light-heavy"]
 
 
 def test_lautstaerken_vom_bild_an_die_noten():
@@ -488,9 +541,47 @@ def test_lautstaerken_vom_bild_an_die_noten():
     assert (folge[1], folge[2], folge[3], folge[7]) == ("mf|N|N|N|N", "f|N|N|N|N", "N|N|N|N", "ff\u2002p|N|N|N|N"), folge
 
 
+def test_lautstaerken_am_zeilenwechsel():
+    """„ff“ am Ende einer Zeile, „p“ am Anfang der nächsten: homr setzt beide vor die erste Note der neuen Zeile. Es zählt
+    die Zeile, nicht, was weiter links steht – sonst würde aus „bis ff, dann p“ ein „bis p, dann ff“."""
+    pytest.importorskip("homr")
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    import bildpruefung as bp
+    import notenleser as nl
+    bild = np.full((2000, 2000), 255, np.uint8)
+    for y0 in ZEILEN[:2]:
+        for k in range(5):
+            cv2.line(bild, (80, y0 + k * AB), (1920, y0 + k * AB), 0, 2)
+        for x in STRICHE:
+            cv2.line(bild, (x, y0), (x, y0 + 4 * AB), 0, 2)
+    unten = [y0 + 7 * AB for y0 in ZEILEN[:2]]
+    seite = bp.Seite(bild)
+    ende = 1900.0                                              # rechts neben der letzten Note der ersten Zeile
+
+    def lesen(zeichen, funde):
+        wurzel, lage = _viertel_takte()
+        takt = next(t for t in wurzel.iter("measure") if t.get("number") == "5")
+        platz = list(takt).index(takt.find("note"))
+        for i, z in enumerate(zeichen):
+            takt.insert(platz + i, _laut(z, ende if z == "ff" else lage[(5, 1)], unten[0 if z == "ff" else 1]))
+        x5 = float(lage[(5, 1)] - 10)
+        seite._dynamik = [dict(system=seite.system_bei(x, ZEILEN[z]), x=x, x1=x + 30, y=float(unten[z]), zeichen=[n], davor="", danach="", sicher=0.95)
+                          for n, x, z in (("ff", ende - 10, 0), ("p", x5, 1)) if n in funde]
+        nl.ZUSTAND.update(protokoll=[], seite=seite, kopf={})
+        folge = _laut_folge(nl.dynamik_ordnen(nl.dynamik_nach_bild(wurzel)))
+        return folge[4], folge[5]
+    beide = ("N|N|N|N", "ff\u2002p|N|N|N|N")
+    assert lesen(["ff", "p"], ["ff", "p"]) == beide             # beide gelesen, beide im Bild
+    assert lesen(["ff", "p"], []) == beide                      # ohne Texterkennung
+    assert lesen(["ff", "p"], ["p"]) == beide and lesen(["ff", "p"], ["ff"]) == beide
+    assert lesen(["ff"], ["ff", "p"]) == beide                  # das „p“ überlesen
+    assert lesen(["p"], ["ff", "p"]) == ("N|N|N|N|ff", "p|N|N|N|N")   # das „ff“ überlesen: ans Ende seiner Zeile
+
+
 def test_lautstaerken_nebeneinander_statt_uebereinander():
-    """„ff“ am Ende einer Gabel und „p“ an der nächsten Note: Das „ff“ steht rechtsbündig am Taktende. Ohne Gabel oder
-    mitten im Takt werden beide ein Zeichen; dasselbe Zeichen zweimal bleibt einmal."""
+    """„ff“ am Ende einer Gabel und „p“ an der nächsten Note: Das „ff“ steht rechtsbündig am Taktende, wie alles hinter der
+    letzten Note eines Takts. Sonst werden beide ein Zeichen; dasselbe Zeichen zweimal bleibt einmal."""
     pytest.importorskip("homr")
     import notenleser as nl
     laut = '<direction><direction-type><dynamics><{}/></dynamics></direction-type>{}</direction>'
@@ -519,8 +610,13 @@ def test_lautstaerken_nebeneinander_statt_uebereinander():
     assert ordnen(auf + n + n + ende + ff, p1 + n) == ["< N N | ff»", "p N"]
     assert ordnen(n + n, f + auf + p1 + n + ende) == ["N N", "< f\u2002p N |"]                 # keine Gabel davor: zusammen
     assert ordnen(auf + n + ende + mf + p1 + n) == ["< N | mf\u2002p N"]                      # mitten im Takt: zusammen
-    assert ordnen(n + ff, ff + n + mf + n + pp) == ["N", "ff N mf N pp"]                       # doppelt nur einmal
+    assert ordnen(n + ff, ff + n + mf + n + pp) == ["N", "ff N mf N pp»"]                      # doppelt nur einmal
     assert ordnen(auf + n + ende, ff + n) == ["< N |", "ff N"]                                 # der gewöhnliche Fall bleibt
+    assert ordnen(auf + n + ende + ff + strich, n) == ["< N | ff» B", "N"]                     # einzeln am Taktende
+    assert ordnen(n + f, mf + n) == ["N f»", "mf N"]                                           # auch ohne Gabel
+    assert ordnen(auf + n + ff, ende + p1 + n) == ["< N ff» |", "p N"]                         # die Gabel endet vor dem „ff“
+    assert ordnen(n + f + mf, n) == ["N f\u2002mf»", "N"]                                      # beide hinter der letzten Note
+    assert ordnen(auf + n + ende + ff) == ["< N | ff»"]                                        # am Schluss des Stücks
 
 
 def test_gabel_faengt_an_der_note_mit_der_lautstaerke_an():

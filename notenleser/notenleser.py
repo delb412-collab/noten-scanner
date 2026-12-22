@@ -203,6 +203,15 @@ def _dynamik_mit_position(symbol, takt):
 
 
 _mxg.build_dynamic = _dynamik_mit_position
+
+
+def _strichart(symbol, taktstrich):
+    """Wie homr – nur ist der Schlussstrich dünn und dick, wie im Druck, statt zweimal dick. Die Prüfung der Taktlänge
+    (server/erkennung.py, notenxml.js) erkennt ihn so auch als Ende eines Abschnitts, an dem ein Takt kürzer sein darf."""
+    ET.SubElement(taktstrich, "bar-style").text = "light-heavy" if symbol.rhythm == "bolddoublebarline" else "light-light"
+
+
+_mxg.build_barline_style = _strichart
 _predict_symbols_original = _hm.predict_symbols
 
 
@@ -2164,7 +2173,7 @@ def gabeln_einsetzen(wurzel):
     """Crescendo- und Decrescendo-Gabeln (homr kennt sie nicht) nach dem Bild setzen: Anfang vor die Note,
     unter der die Gabel beginnt; Ende vor die Note, an der sie aufhört – hört sie hinter einer Note auf (vor
     der nächsten oder vor dem Taktstrich), gilt sie bis zum Ende dieser Note. Unter oder über der Zeile, wie
-    im Bild."""
+    im Bild. Läuft eine Gabel in der nächsten Zeile weiter, steht ihr Ende dort."""
     seite = ZUSTAND.get("seite")
     if seite is None:
         return wurzel
@@ -2212,6 +2221,8 @@ def gabeln_einsetzen(wurzel):
             return d
 
         for nummer, g in enumerate(sorted(gabeln, key=lambda g: (zeile.get(g["system"], 0), g["x0"]))):
+            if g.get("fortsetzung"):
+                continue                                 # gehört zu der Gabel am Ende der Zeile davor
             zeile_noten = noten(g["system"])
             if not zeile_noten:
                 continue
@@ -2225,9 +2236,13 @@ def gabeln_einsetzen(wurzel):
             start = vorne[0]
             # Ende: Endet die Gabel an einer Note, gilt sie bis zu deren Anfang; endet sie dahinter (vor dem
             # Taktstrich oder der nächsten Note), bis zum Ende dieser Note.
-            davor = [(x, t, n) for x, t, n in zeile_noten if x <= g["x1"] + 0.5 * ab]
+            ende = g
+            if g.get("weiter") and noten(g["weiter"]["system"]):
+                ende = g["weiter"]                       # in der nächsten Zeile
+                zeile_noten = noten(ende["system"])
+            davor = [(x, t, n) for x, t, n in zeile_noten if x <= ende["x1"] + 0.5 * ab]
             x, t, n = davor[-1] if davor else zeile_noten[0]
-            if g["x1"] - x <= 1.0 * ab:
+            if ende["x1"] - x <= 1.0 * ab:
                 stop = (t, n)
             else:
                 danach = [(t2, n2) for x2, t2, n2 in zeile_noten if t2 is t and x2 > x]
@@ -2739,9 +2754,18 @@ def dynamik_nach_bild(wurzel):
                 noten[-1][1].append(d)
             else:
                 ziel[1].insert(list(ziel[1]).index(ziel[2]), d)
-            gelesen.append(dict(el=d, x=f["x"]))
+            gelesen.append(dict(el=d, x=f["x"], y=f["y"], fund=f))
         break                                               # nur einmal (erste Stimme)
-    lage = {id(g["el"]): g["x"] for g in gelesen}
+    mitte_x = seite.bild.shape[1] / 2
+    zeile = {k: i for i, k in enumerate(sorted(range(len(seite.systeme)), key=lambda k: float(seite.systeme[k][2]["verlauf"](mitte_x))))}
+
+    def auf_dem_blatt(g):
+        """Zeile, dann von links nach rechts: Das „ff“ am Zeilenende kommt vor dem „p“ am Anfang der nächsten Zeile."""
+        if g.get("fund"):
+            return zeile[g["fund"]["system"]], g["x"]
+        darueber = [i for k, i in zeile.items() if float(seite.systeme[k][0]["verlauf"](g["x"])) <= g["y"]]
+        return max(darueber, default=0), g["x"]            # Lautstärken stehen unter ihrer Zeile
+    lage = {id(g["el"]): auf_dem_blatt(g) for g in gelesen}
     for takt in wurzel.iter("measure"):                     # an derselben Note in der Reihenfolge des Blatts („f mf“)
         reihe = []
         for el in list(takt) + [ET.Element("note")]:
@@ -2758,9 +2782,9 @@ def dynamik_nach_bild(wurzel):
 
 
 def dynamik_ordnen(wurzel):
-    """Mehrere Lautstärken an derselben Stelle druckt der Notensatz übereinander. Endet am Taktstrich eine Gabel, steht
-    ihr „ff“ rechtsbündig am Taktende und das „p“ an der nächsten Note, wie im Druck. Sonst werden sie ein Zeichen vor
-    der Note, nebeneinander wie auf dem Blatt („ff p“)."""
+    """Mehrere Lautstärken an derselben Stelle druckt der Notensatz übereinander. Was hinter der letzten Note eines Takts
+    steht, kommt rechtsbündig ans Taktende; endet am Taktstrich eine Gabel, gehört auch ihr „ff“ dorthin und nur das „p“
+    an die nächste Note. Was dann noch zusammen vor einer Note steht, wird ein Zeichen („ff p“), wie auf dem Blatt."""
     def lesbar(zeichen):
         return [(z.tag, z.text) for z in zeichen]
 
@@ -2775,9 +2799,12 @@ def dynamik_ordnen(wurzel):
             inhalt += list(zeichen)
             if zeichen is not angaben[-1][2]:
                 takt.remove(d)
-        angaben[-1][2][:] = inhalt
+        if angaben:
+            angaben[-1][2][:] = inhalt
 
-    def zusammenfassen(gruppe, davor):
+    def zusammenfassen(gruppe, jetzt, davor):
+        """gruppe: Angaben zwischen zwei Noten; jetzt: Takt der nächsten Note (None am Schluss); davor: der Takt davor,
+        wenn dazwischen ein Taktstrich liegt."""
         je_system = {}
         for takt, d in gruppe:
             zeichen = d.find("direction-type/dynamics")
@@ -2790,17 +2817,18 @@ def dynamik_ordnen(wurzel):
                     angabe[0].remove(angabe[1])
                 else:
                     verschieden.insert(0, angabe)
-            if len(verschieden) < 2:
+            ende, note = [a for a in verschieden if a[0] is not jetzt], [a for a in verschieden if a[0] is jetzt]
+            stops = [(takt, d) for takt, d in gruppe if d.find("direction-type/wedge[@type='stop']") is not None]
+            if davor is not None and stops and not ende:
+                ende, note = note[:-1], note[-1:]
+            verbinden(note)
+            verbinden(ende)
+            if davor is None or not ende:
                 continue
-            enden = [(takt, d) for takt, d in gruppe if d.find("direction-type/wedge[@type='stop']") is not None]
-            if davor is None or not enden:
-                verbinden(verschieden)
-                continue
-            verbinden(verschieden[:-1])
-            takt, d, zeichen = verschieden[-2]
+            takt, d, zeichen = ende[-1]
             zeichen.set("halign", "right")
             strich = next((i for i, el in enumerate(davor) if el.tag == "barline" and el.get("location", "right") == "right"), len(davor))
-            for alt, el in enden + [(takt, d)]:
+            for alt, el in stops + [(takt, d)]:
                 if alt is not davor:                       # steht hinter dem Taktstrich: ans Taktende davor
                     alt.remove(el)
                     davor.insert(strich, el)
@@ -2814,10 +2842,10 @@ def dynamik_ordnen(wurzel):
                 if el.tag == "direction":
                     gruppe.append((takt, el))
                 elif el.tag in ("note", "backup", "forward") and el.find("chord") is None:
-                    zusammenfassen(gruppe, davor if anfang else None)
+                    zusammenfassen(gruppe, takt, davor if anfang else None)
                     gruppe, anfang = [], False
             davor = takt
-        zusammenfassen(gruppe, None)
+        zusammenfassen(gruppe, None, davor)
     return wurzel
 
 

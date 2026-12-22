@@ -63,6 +63,8 @@ und ergänzt eigene Prüfungen:
   Texterkennung. Findet das Bild Zeichen einer Art, ersetzen sie homrs Lesart dieser Art. Fehlt
   im Druck der Anfang zu einem Wiederholungsende, wird er hinter der vorigen 2. Volte ergänzt
   (sonst spränge die Wiederholung an den Stückanfang)
+- Schlussstrich: homr schreibt ihn als zwei dicke Striche, hier wird er dünn und dick wie im Druck. So gilt auch der
+  kürzere Takt vor „Fine“ (im nächsten Teil folgt ein Auftakt) nicht als Fehler
 - Textangaben, Studierzeichen und Kopf (`texte_lesen`, `angaben_lesen`, `studierzeichen_suchen`,
   `kopf_lesen`): Die Texterkennung (rapidocr) liest die Seite einmal. Texte über und unter den
   Zeilen („Trio“, „Fine“, „D.C. al Fine“, „dolce“, „Lento ≈ 62“ → „Lento (62)“) kommen als
@@ -81,7 +83,10 @@ und ergänzt eigene Prüfungen:
   „D.C. al Fine“, „zur Coda“ bekommen ihre Bedeutung fürs Abspielen (`<sound>`)
 - Gabeln (`gabeln_suchen`): zwei dünne gerade Striche, die an einer Spitze zusammenlaufen, werden als
   `<wedge>` von der ersten bis zur letzten Note darüber gesetzt. Steht davor „mf“, beginnt die Gabel an
-  der Note mit dem „mf“
+  der Note mit dem „mf“.
+  Bricht eine Gabel am Zeilenende ab, fehlt der einen Hälfte die Spitze: Dann wird in der Nachbarzeile nach zwei
+  Strichen gesucht, die sich öffnen oder schließen, ohne sich zu treffen (`_gabel_haelfte`). Beide Hälften werden
+  eine Gabel
 - Lautstärken (`dynamik_suchen`, `dynamik_nach_bild`, `dynamik_ordnen`): homr liest sie mit den Noten,
   verliert aber von „p–f“ oft ein Zeichen, liest „mf“ manchmal als „mf“ und „f“ und übersieht manche.
   Unter jeder Zeile werden deshalb die Zeichengruppen gesucht (ohne Gabeln und Notenhälse, die daran
@@ -133,7 +138,9 @@ Druck waren höchstens 3 von 60 Metronomangaben falsch, die übrigen richtig ode
 Lautstärken: 143 von 144 richtig und keine falsche dazu (homr allein 90) auf sieben gesetzten Seiten
 (Leipzig, Bravura, Petaluma, Gootville; fünf davon als nachgestelltes Handyfoto, 64 der 144 aus zwei
 Seiten voller Paare wie „p–f“ und „mf–ff“). Auf sechs Seiten ohne Lautstärken findet die Suche keine.
-Die Regeln sind an diesen Seiten entstanden, eine unabhängige Prüfseite fehlt.
+Gabeln: 51 von 51 mit richtigem Anfang und Ende auf fünf dieser Seiten; dazu zwölf über den
+Zeilenwechsel auf zwei weiteren (nachgestellte Handyfotos), alle richtig. Auf 34 Bildern ohne solche Gabeln
+wird keine falsch verbunden. Die Regeln sind an diesen Seiten entstanden, eine unabhängige Prüfseite fehlt.
 
 **Wichtig zur Einordnung:** Die Bild-Regeln für Artikulation, Wiederholungen, Volten, Texte und Bögen
 sind an diesen sechs Seiten entwickelt und an denselben Seiten gemessen. Eine unabhängige

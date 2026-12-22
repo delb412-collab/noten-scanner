@@ -402,6 +402,9 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
       const pe = N.pegelAblauf(N.lautstaerkeAngaben(ENDE), [4, 4]);
       gleich([[0, 0], [0, 2], [0, 3.999], [1, 0]].map(([b, z]) => r2(pe(b)(z))), [1, 1.2, 1.4, 0.65], "Gabel bis zum „ff“ am Taktende, danach p");
       gleich(N.texte(ENDE, 1).map((t) => `${t.text}/${t.note}`), ["mf/1", "< Crescendo/undefined", "ff/0"], "das „ff“ steht in der Liste am Taktende");
+      const ANDERS = stueck([DY("mf") + K("crescendo") + "@" + DY("ff") + K("stop"), DY("p") + K("diminuendo") + "@" + K("stop")]);
+      const pa = N.pegelAblauf(N.lautstaerkeAngaben(ANDERS), [4, 4]);
+      gleich([[0, 0], [0, 2], [0, 3.999], [1, 0]].map(([b, z]) => r2(pa(b)(z))), [1, 1.2, 1.4, 0.65], "ebenso, wenn das „ff“ vor dem Ende der Gabel steht");
       // Ein Wort daneben („sempre p“, „p cresc.“) gehört zur Lautstärke
       const WORT = `<direction><direction-type><dynamics><p/><other-dynamics>\u00a0cresc.</other-dynamics></dynamics></direction-type></direction>`;
       const B = stueck([WORT + "@", "@", "@"]);

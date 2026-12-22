@@ -435,6 +435,45 @@ def test_gabeln_gefunden():
     assert len(set(systeme)) == 3
 
 
+def _gabel_offen(bild, x0, x1, y, weite0, weite1):
+    """Hälfte einer am Zeilenwechsel unterbrochenen Gabel: beide Enden offen."""
+    for seite in (-1, 1):
+        cv2.line(bild, (x0, int(y + seite * weite0 / 2)), (x1, int(y + seite * weite1 / 2)), 0, 2)
+
+
+def test_gabel_ueber_den_zeilenwechsel():
+    """Bricht eine Gabel am Zeilenende ab und läuft in der nächsten Zeile weiter, gehören beide Hälften zusammen."""
+    bild = _seite()
+    y = [y0 + 7 * AB for y0 in SYSTEME]
+    _gabel(bild, 1400, 1900, y[0], 0.6 * AB, True)                       # Crescendo bis zum Ende der 1. Zeile …
+    _gabel_offen(bild, 170, 520, y[1], 0.4 * AB, 1.0 * AB)               # … und weiter in der 2. (hinter dem Schlüssel)
+    cv2.putText(bild, "f", (516, y[1] + 12), cv2.FONT_HERSHEY_TRIPLEX, 1.1, 0, 2)          # „f“ verbindet die Striche
+    _gabel_offen(bild, 1500, 1905, y[1], 1.0 * AB, 0.4 * AB)             # Decrescendo am Ende der 2. Zeile …
+    _gabel(bild, 170, 700, y[2], 0.6 * AB, False)                        # … und weiter in der 3.
+    _gabel(bild, 1500, 1900, y[2], 1.0 * AB, True)                       # letzte Zeile: nichts mehr danach
+    funde = bp.gabeln_suchen(bp.Seite(bild))
+    erste = sorted((g for g in funde if "weiter" in g), key=lambda g: g["y"])
+    assert [g["art"] for g in erste] == ["crescendo", "diminuendo"], funde
+    for g, (x0, x1), ende, zeile in ((erste[0], (1400, 1900), 520, 1), (erste[1], (1500, 1905), 700, 2)):
+        assert abs(g["x0"] - x0) < AB and abs(g["x1"] - x1) < AB and abs(g["y"] - y[zeile - 1]) < AB, g
+        assert abs(g["weiter"]["x1"] - ende) < AB and abs(g["weiter"]["y"] - y[zeile]) < AB and g["weiter"]["fortsetzung"], g
+        assert g["weiter"]["system"] != g["system"] and g["weiter"]["art"] == g["art"]
+    assert len(funde) == 5 and sum("fortsetzung" in g for g in funde) == 2
+
+
+def test_gabel_am_zeilenende_ohne_fortsetzung():
+    """Eine Gabel bis zum Zeilenende, in der nächsten Zeile etwas anderes: Sie bleibt, wie sie ist."""
+    bild = _seite()
+    y = [y0 + 7 * AB for y0 in SYSTEME]
+    _gabel(bild, 1400, 1900, y[0], 1.0 * AB, True)
+    _gabel_offen(bild, 170, 520, y[1], 1.0 * AB, 0.4 * AB)               # schließt sich statt sich weiter zu öffnen
+    _gabel(bild, 170, 500, y[2], 1.0 * AB, False)                        # Decrescendo am Anfang der 3. Zeile …
+    cv2.ellipse(bild, (1700, y[1]), (200, 16), 0, 0, 180, 0, 2)          # … davor nur ein Bogen
+    funde = bp.gabeln_suchen(bp.Seite(bild))
+    assert sorted(g["art"] for g in funde) == ["crescendo", "diminuendo"], funde
+    assert not any("weiter" in g or "fortsetzung" in g for g in funde), funde
+
+
 def test_keine_falschen_gabeln():
     bild = _seite()
     y0 = SYSTEME[0]

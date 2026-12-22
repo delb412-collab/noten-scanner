@@ -1279,11 +1279,12 @@ def kreuzkopf_bei(seite, x, y, suche_x=0.9, suche_y=0.35):
 
 # ---------- Crescendo- und Decrescendo-Gabeln ----------
 
-def _gabel_aus_teil(teil, ab):
+def _gabel_aus_teil(teil, ab, ohne_spitze=False):
     """Prüft einen zusammenhängenden Teil (bool-Feld) auf eine Gabel. Oberkante und Unterkante der Tinte werden
     je Spalte als Geraden angepasst (zuerst im mittleren Stück, dann nach außen, solange beide Kanten auf ihrer
     Geraden bleiben): So bleiben Buchstaben, die an einem Ende kleben (p < f), außen vor, und die an der Spitze
-    zusammengelaufenen Striche eines Fotos stören nicht. Gibt (c0, c1, art, mitte) oder einen Ablehnungsgrund."""
+    zusammengelaufenen Striche eines Fotos stören nicht. ohne_spitze: die Hälfte einer Gabel, die über den
+    Zeilenwechsel geht – beide Enden sind offen. Gibt (c0, c1, art, mitte) oder einen Ablehnungsgrund."""
     h, b = teil.shape
     oben, unten = np.full(b, np.nan), np.full(b, np.nan)
     laeufe, dickster = np.zeros(b, int), np.zeros(b)
@@ -1337,12 +1338,16 @@ def _gabel_aus_teil(teil, ab):
     go, gu = np.polyfit(xs[drin], oben[c0:c1][drin], 1), np.polyfit(xs[drin], unten[c0:c1][drin], 1)
     weite_a, weite_b = np.polyval(gu, c0) - np.polyval(go, c0), np.polyval(gu, c1 - 1) - np.polyval(go, c1 - 1)
     offen, spitze = max(weite_a, weite_b), min(weite_a, weite_b)
-    if not (0.45 * ab <= offen <= 1.9 * ab) or spitze > 0.5 * ab or offen - spitze < 0.35 * ab:
+    if ohne_spitze:
+        passt = 0.45 * ab <= offen <= 1.9 * ab and spitze >= 0.15 * ab and offen - spitze >= 0.15 * ab
+    else:
+        passt = 0.45 * ab <= offen <= 1.9 * ab and spitze <= 0.5 * ab and offen - spitze >= 0.35 * ab
+    if not passt:
         return f"Öffnung passt nicht ({offen / ab:.2f}/{spitze / ab:.2f})"
     if abs(go[0] + gu[0]) / 2 > 0.08:
         return "schief"
     aufgehend = weite_b > weite_a
-    haelfte = laeufe[(c0 + c1) // 2:c1] if aufgehend else laeufe[c0:(c0 + c1) // 2]
+    haelfte = laeufe[c0:c1] if ohne_spitze else laeufe[(c0 + c1) // 2:c1] if aufgehend else laeufe[c0:(c0 + c1) // 2]
     if (haelfte == 2).mean() < 0.75:                    # zum offenen Ende hin zwei getrennte Striche
         return "offenes Ende nicht zweistrichig"
     mitte = float(np.mean((oben[c0:c1] + unten[c0:c1]) / 2))
@@ -1358,12 +1363,52 @@ def _gabel_teile(seite):
     return cv2.connectedComponentsWithStats(m2, connectivity=8)
 
 
+def _gabel_haelfte(seite, teile, g, k):
+    """Die andere Hälfte der Gabel g in der Nachbarzeile k, wenn g am Zeilenwechsel unterbrochen ist: zwei dünne
+    Striche, die sich öffnen (Crescendo, am Anfang der nächsten Zeile) oder schließen (Decrescendo, am Ende der Zeile
+    davor), ohne sich zu treffen. Auf derselben Seite der Notenzeile wie g; sonst None."""
+    ab = seite.ab
+    n, marken, stats, _ = teile
+    links, rechts = seite.x_bereich(k)
+
+    def abstand(system, x, y):
+        """Abstand zur Notenzeile; über ihr negativ."""
+        o, u = float(seite.systeme[system][0]["verlauf"](x)), float(seite.systeme[system][4]["verlauf"](x))
+        return y - o if y < o else y - u if y > u else 0.0
+    oben = abstand(g["system"], (g["x0"] + g["x1"]) / 2, g["y"]) < 0
+    striche = []
+    for i in range(1, n):
+        x, y, b, h, _ = (int(v) for v in stats[i])
+        # hinter Schlüssel und Vorzeichen (bis zu sieben) bzw. kurz vor dem letzten Taktstrich
+        am_rand = x <= links + 14 * ab if g["art"] == "crescendo" else x + b >= rechts - 3 * ab
+        d = abstand(k, x + b / 2, y + h / 2)
+        if am_rand and b >= 1.5 * ab and h <= 2.6 * ab and 0.5 * ab < (-d if oben else d) < 9 * ab:
+            striche.append((x, y, x + b, y + h, i))
+    beste = None
+    for nr, a in enumerate(striche):
+        for b in striche[nr:]:                          # zwei einzelne Striche – oder einer: Ein „f“ verbindet sie
+            x0, y0, x1, y1 = min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
+            if x1 - x0 < 2 * ab or y1 - y0 > 2.6 * ab or min(a[2], b[2]) - max(a[0], b[0]) < 0.7 * (x1 - x0):
+                continue
+            ergebnis = _gabel_aus_teil(np.isin(marken[y0:y1, x0:x1], (a[4], b[4])), ab, ohne_spitze=True)
+            if isinstance(ergebnis, str) or ergebnis[2] != g["art"]:
+                continue
+            c0, c1, art, mitte = ergebnis
+            if beste is None or c1 - c0 > beste["x1"] - beste["x0"]:
+                beste = dict(art=art, x0=float(x0 + c0), x1=float(x0 + c1), y=y0 + mitte, system=k)
+    return beste
+
+
 def gabeln_suchen(seite):
     """Gabeln (< Crescendo, > Decrescendo): zwei dünne gerade Striche, die an einer Spitze zusammenlaufen
-    und sich zum anderen Ende hin öffnen. Liste {art: "crescendo"|"diminuendo", x0, x1, y, system}."""
+    und sich zum anderen Ende hin öffnen. Liste {art: "crescendo"|"diminuendo", x0, x1, y, system}. Geht eine Gabel
+    über den Zeilenwechsel, stehen beide Hälften in der Liste: die erste mit weiter = zweite Hälfte, die zweite
+    mit fortsetzung = True."""
+    if getattr(seite, "_gabeln", None) is not None:
+        return seite._gabeln
     ab = seite.ab
-    n, marken, stats, _ = _gabel_teile(seite)
-    funde = []
+    seite._gabeln = funde = []
+    n, marken, stats, _ = teile = _gabel_teile(seite)
     for i in range(1, n):
         x, y, b, h, flaeche = stats[i]
         if not (2.0 * ab <= b and 0.35 * ab <= h <= 2.6 * ab and b >= 1.8 * h and flaeche <= 0.5 * b * h):
@@ -1374,6 +1419,21 @@ def gabeln_suchen(seite):
         c0, c1, art, mitte = ergebnis
         cx, cy = x + (c0 + c1) / 2, y + mitte
         funde.append(dict(art=art, x0=float(x + c0), x1=float(x + c1), y=cy, system=seite.system_bei(cx, cy)))
+    folge = sorted(range(len(seite.systeme)), key=lambda k: float(seite.systeme[k][2]["verlauf"](seite.bild.shape[1] / 2)))
+    for g in list(funde):
+        platz = folge.index(g["system"])
+        links, rechts = seite.x_bereich(g["system"])
+        if g["art"] == "crescendo" and g["x1"] >= rechts - 3 * ab and platz + 1 < len(folge):
+            andere = _gabel_haelfte(seite, teile, g, folge[platz + 1])
+            erste, zweite = g, andere
+        elif g["art"] == "diminuendo" and g["x0"] <= links + 14 * ab and platz:
+            andere = _gabel_haelfte(seite, teile, g, folge[platz - 1])
+            erste, zweite = andere, g
+        else:
+            continue
+        if andere is not None:
+            erste["weiter"], zweite["fortsetzung"] = zweite, True
+            funde.append(andere)
     return funde
 
 
