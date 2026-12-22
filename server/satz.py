@@ -1,8 +1,12 @@
 """Notensatz: MusicXML -> PDF (A4) über Verovio, optional transponiert."""
 from __future__ import annotations
 
+import base64
 import io
 import os
+import re
+import tempfile
+import threading
 
 OPTIONEN = {"pageWidth": 2100, "pageHeight": 2970, "scale": 45, "adjustPageHeight": False,
             "footer": "none", "header": "auto", "breaks": "auto", "pageMarginLeft": 100,
@@ -72,10 +76,63 @@ def fuer_verovio(musicxml: str) -> str:
     return ET.tostring(wurzel, encoding="unicode", xml_declaration=True) if geaendert else musicxml
 
 
+_schriften = {"schloss": threading.Lock(), "angemeldet": None}
+
+
+def schriften_anmelden() -> int:
+    """Verovio legt seine Schriften (Leipzig für Notenzeichen, Liberation für Text) nur so bei, wie ein Browser sie
+    liest; Cairo sucht beim System. Ohne Anmeldung steht im PDF ein leeres Kästchen statt der Note in „♩ = 126“, und
+    auf einem Server ohne Schriften kommt aller Text in einer zu breiten Ersatzschrift ohne Kursiv.
+    Rückgabe: Zahl der angemeldeten Schriften (0: Der Satz läuft trotzdem, nur mit den Schriften des Systems)."""
+    import ctypes
+    import ctypes.util
+    import verovio
+    with _schriften["schloss"]:
+        if _schriften["angemeldet"] is not None:
+            return _schriften["angemeldet"]
+        _schriften["angemeldet"] = 0
+        try:
+            fc = ctypes.CDLL(ctypes.util.find_library("fontconfig") or "libfontconfig.so.1")
+            fc.FcConfigAppFontAddFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            ordner = tempfile.mkdtemp(prefix="notenschriften-")
+            for name in ("Leipzig", "Liberation"):
+                with open(os.path.join(os.path.dirname(verovio.__file__), "data", name + ".css"), encoding="utf-8") as f:
+                    teile = re.findall(r"url\(data:[^,)]*;base64,([^)]+)\)", f.read())
+                for i, teil in enumerate(teile):
+                    pfad = os.path.join(ordner, f"{name}{i}.woff2")
+                    with open(pfad, "wb") as f:
+                        f.write(base64.b64decode(teil.strip("\"' ")))
+                    _schriften["angemeldet"] += bool(fc.FcConfigAppFontAddFile(None, os.fsencode(pfad)))
+        except (OSError, AttributeError, ValueError) as fehler:
+            print(f"Schriften für den PDF-Satz fehlen: {type(fehler).__name__}: {fehler}", flush=True)
+        return _schriften["angemeldet"]
+
+
+# Diese Zeichen fehlen der Textschrift: (Zeichen der Notenschrift, Ersatz aus der Textschrift)
+NOTENZEICHEN = {"♩": ("\ueca5", "♪"), "♬": ("\ueca7", "♫"), "♭": ("♭", "b"), "♮": ("♮", ""), "♯": ("♯", "#")}
+
+
+def _zeichen_im_text(svg: str) -> str:
+    """„F♯“ oder „♩“ mitten im Text ließe Cairo weg, weil die Textschrift sie nicht kennt: Sie kommen aus der
+    Notenschrift. In zentrierten und rechtsbündigen Zeilen (Titel, „Trompete in B♭“) rückt CairoSVG jedes Stück
+    einzeln zurecht, ein Schriftwechsel gäbe dort Zeichensalat – da steht die Schreibweise mit Buchstaben."""
+    muster = re.compile("[" + "".join(NOTENZEICHEN) + "]")
+
+    def zeile(m):
+        fest = 'text-anchor="middle"' in m[0] or 'text-anchor="end"' in m[0]
+
+        def ersatz(z):
+            note, buchstabe = NOTENZEICHEN[z[0]]
+            return buchstabe if fest else f'<tspan font-family="Leipzig">{note}</tspan>'
+        return re.sub(r">[^<>]+<", lambda t: muster.sub(ersatz, t[0]), m[0])
+    return re.sub(r"<text\b.*?</text>", zeile, svg, flags=re.S) if muster.search(svg) else svg
+
+
 def pdf_erzeugen(musicxml: str, transponieren: str = "") -> bytes:
     import cairosvg
     import verovio
     from pypdf import PdfReader, PdfWriter
+    schriften_anmelden()
     tk = verovio.toolkit()
     # Der Pfad zu Schriften und Symbolen gilt in Verovio nur für den Thread, der das Modul geladen hat.
     # Der Server rechnet in Hintergrund-Threads, deshalb hier ausdrücklich setzen.
@@ -88,7 +145,7 @@ def pdf_erzeugen(musicxml: str, transponieren: str = "") -> bytes:
         raise ValueError("Die Noten konnten nicht gelesen werden")
     schreiber = PdfWriter()
     for i in range(1, tk.getPageCount() + 1):
-        pdf = cairosvg.svg2pdf(bytestring=tk.renderToSVG(i).encode("utf-8"))
+        pdf = cairosvg.svg2pdf(bytestring=_zeichen_im_text(tk.renderToSVG(i)).encode("utf-8"))
         for seite in PdfReader(io.BytesIO(pdf)).pages:
             schreiber.add_page(seite)
     puffer = io.BytesIO()
