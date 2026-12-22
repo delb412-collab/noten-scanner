@@ -91,7 +91,10 @@ legend { font-weight: 600; padding: 0 4px; }
 
 .meldung { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 20px); transform: translateX(-50%);
   background: rgba(27,31,36,0.92); color: #fff; padding: 10px 16px; border-radius: 12px; font-size: 15px;
-  max-width: 90vw; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 20; }
+  width: max-content; max-width: min(90vw, 520px); opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 20; }
+/* in der Partitur über der Werkzeugleiste, beim Abspielen auch über der Tempoleiste */
+body:has(#partitur:not(.versteckt)) .meldung { bottom: calc(env(safe-area-inset-bottom) + 76px); }
+body:has(#partitur:not(.versteckt) #spiel-leiste:not(.versteckt)) .meldung { bottom: calc(env(safe-area-inset-bottom) + 130px); }
 .meldung.sichtbar { opacity: 1; }
 
 /* ---------- Kopf mit mehreren Knöpfen ---------- */
@@ -119,10 +122,15 @@ rect.takt-hinterlegung.korrigiert { fill: #8ecae6; fill-opacity: 0.28; }
 #partitur.ohne-noten .noten { background: none; box-shadow: none; padding: 0; }
 .pruefleiste { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #fff3cd;
   border-radius: 12px; padding: 8px 12px; margin-bottom: 10px; font-weight: 600; color: #7a5200; }
-.werkzeuge { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; display: grid; grid-template-columns: repeat(4, 1fr);
+.werkzeuge { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; display: grid; grid-template-columns: repeat(4, auto);
   gap: 6px; padding: 8px max(8px, env(safe-area-inset-left)) calc(env(safe-area-inset-bottom) + 8px) max(8px, env(safe-area-inset-right));
   background: rgba(244,245,247,0.96); border-top: 1px solid #dde2e8; backdrop-filter: blur(8px); }
-.werkzeuge .knopf { padding: 8px 4px; font-size: 15px; min-height: 48px; }
+.werkzeuge .knopf { padding: 8px 4px; font-size: 15px; min-height: 48px; white-space: nowrap; }
+.spiel-leiste { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; }
+.spiel-leiste output { flex: 1; text-align: center; font-weight: 600; white-space: nowrap; }
+.spiel-leiste .knopf { min-width: 56px; padding-inline: 12px; }
+@media (max-width: 360px) { .werkzeuge .knopf { font-size: 13px; padding-inline: 2px; } }
+.knopf[aria-pressed=true] { background: var(--blau); color: #fff; border-color: var(--blau); }
 .knopf.gefahr { color: var(--rot); border-color: #f0c4c0; }
 .zeile.links { justify-content: flex-start; }
 
@@ -185,6 +193,9 @@ dialog.blatt { position: fixed; inset: auto 0 0 0; margin: 0; width: 100%; max-w
 .stueck { display: grid; gap: 2px; text-align: left; padding: 12px 14px; border-radius: 12px; border: 0; background: var(--karte);
   box-shadow: 0 1px 3px rgba(0,0,0,0.08); font: inherit; color: var(--text); }
 .stueck strong { font-size: 17px; }
+.stueck:disabled { opacity: 0.5; }
+#bibliothek-stand { margin: 0 0 10px; }
+#bibliothek-stand:empty { display: none; }
 .stueck .marke { justify-self: start; margin-top: 4px; font-size: 13px; background: #fff3cd; color: #7a5200; border-radius: 6px; padding: 1px 6px; }
 select { font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 10px; border: 1px solid #cdd5df; background: #fff; max-width: 100%; }
 fieldset input[type=url], fieldset input[type=password] { font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 10px; border: 1px solid #cdd5df; width: 100%; }

@@ -47,7 +47,11 @@ function verbinden() {
   enterSchliesst($("#dialog-einstellungen"), "ok");
   $("#knopf-umschalten").addEventListener("click", ansichtUmschalten);
   $("#knopf-erneut").addEventListener("click", () => { neustarts = 0; workerStarten(); });
-  $("#pdf-name").addEventListener("change", () => { zustand.pdfName = $("#pdf-name").value.trim(); metaSpeichern(); });
+  $("#pdf-name").addEventListener("change", () => {
+    zustand.pdfName = $("#pdf-name").value.trim();
+    if (zustand.pdf) pdfZeigen(zustand.pdf);                 // schon erstellt: heißt jetzt auch so
+    metaSpeichern();
+  });
   for (const knopf of document.querySelectorAll("[data-schliesst]")) {
     knopf.addEventListener("click", () => {
       $("#" + knopf.dataset.schliesst).classList.add("versteckt");
@@ -113,10 +117,7 @@ async function workerNachricht(ereignis) {
     weiter();
   } else if (n.typ === "pdf_fertig") {
     laeuft = null;
-    const name = dateiname();
-    zustand.pdf = new File([n.pdf], name + ".pdf", { type: "application/pdf" });
-    $("#pdf-info").textContent = `„${name}.pdf“ – ${fertigeSeiten().length} Seite(n), ${(n.pdf.byteLength / 1e6).toFixed(1)} MB`;
-    $("#pdf-ergebnis").classList.remove("versteckt");
+    pdfZeigen(n.pdf);
     zeichnen();
     weiter();
   } else if (n.typ === "fehler") {
@@ -353,7 +354,7 @@ async function verschieben(index, richtung) {
 }
 
 async function entfernen(seite) {
-  if (!(await fragen("Diese Seite entfernen?"))) return;
+  if (!(await fragen("Diese Seite entfernen?", "Entfernen"))) return;
   zustand.seiten = zustand.seiten.filter((s) => s !== seite);
   urlsFreigeben(seite);
   zustand.pdf = null;
@@ -430,6 +431,15 @@ function dateiname() {
   return name.slice(0, 120);
 }
 
+/** Fertiges PDF unter dem eingetragenen Namen anbieten. */
+function pdfZeigen(inhalt) {
+  const name = dateiname();
+  zustand.pdf = new File([inhalt], name + ".pdf", { type: "application/pdf" });
+  const n = fertigeSeiten().length;
+  $("#pdf-info").textContent = `„${name}.pdf“ – ${n} ${n === 1 ? "Seite" : "Seiten"}, ${(zustand.pdf.size / 1e6).toLocaleString("de-DE", { maximumFractionDigits: 1 })} MB`;
+  $("#pdf-ergebnis").classList.remove("versteckt");
+}
+
 function pdfAnfordern() {
   const seiten = fertigeSeiten();
   if (!seiten.length || laeuft) return;
@@ -473,7 +483,7 @@ function herunterladen(datei) {
 }
 
 async function neuBeginnen() {
-  if (zustand.seiten.length && !(await fragen("Alle Seiten entfernen und ein neues Stück beginnen?"))) return;
+  if (zustand.seiten.length && !(await fragen("Alle Seiten entfernen und ein neues Stück beginnen?", "Neu beginnen"))) return;
   for (const seite of zustand.seiten) urlsFreigeben(seite);
   zustand.seiten = [];
   zustand.pdf = null;
@@ -560,9 +570,12 @@ function enterSchliesst(dialog, wert) {
   });
 }
 
-function fragen(text) {
+/** Rückfrage; ja und nein sind die Beschriftungen der Knöpfe. Antwort: true (ja) oder false. */
+function fragen(text, ja = "OK", nein = "Abbrechen") {
   const dialog = $("#dialog-frage");
   $("#frage-text").textContent = text;
+  dialog.querySelector("[value=ja]").textContent = ja;
+  dialog.querySelector("[value=nein]").textContent = nein;
   dialog.returnValue = "";
   dialog.showModal();
   return new Promise((antwort) => dialog.addEventListener("close", () => antwort(dialog.returnValue === "ja"), { once: true }));

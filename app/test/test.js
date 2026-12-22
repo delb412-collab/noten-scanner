@@ -80,7 +80,7 @@ const TEILE = [
     await s.click("#knopf-pdf");
     await s.waitForSelector("#pdf-ergebnis:not(.versteckt)", { timeout: 120000 });
     const info = await s.textContent("#pdf-info");
-    pruefen(/3 Seite\(n\)/.test(info), "PDF erstellt: " + info);
+    pruefen(/ – 3 Seiten, /.test(info), "PDF erstellt: " + info);
     await s.screenshot({ path: path.join(AUSGABE, "06_pdf.png"), fullPage: true });
     const [download] = await Promise.all([s.waitForEvent("download"), s.click("#knopf-teilen")]);
     await download.saveAs(path.join(AUSGABE, "ergebnis.pdf"));

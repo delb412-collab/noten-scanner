@@ -865,7 +865,8 @@ const NotenXML = (() => {
         if (kind(typ, "segno")) { aus.push({ el: d, text: "Segno", zeichen: false, sprung: "segno" }); continue; }
         if (kind(typ, "coda")) { aus.push({ el: d, text: sprung === "zurCoda" ? "⊕ zur Coda" : "⊕ Coda", zeichen: false, sprung: sprung || "coda" }); continue; }
         const el = kind(typ, "rehearsal") || kind(typ, "words");
-        if (el && el.textContent.trim()) aus.push({ el: d, text: el.textContent.trim(), zeichen: el.tagName === "rehearsal", sprung });
+        const text = [el ? el.textContent.trim() : "", metronomText(d)].filter(Boolean).join(" ");
+        if (text) aus.push({ el: d, text, zeichen: !!el && el.tagName === "rehearsal", sprung });
       }
     }
     return aus;
@@ -947,11 +948,19 @@ const NotenXML = (() => {
 
   /** Text über die Note setzen (ohne Note: an den Taktanfang). Ein Studierzeichen wird eingerahmt, Text
    *  mit großem Anfangsbuchstaben fett (Tempo, Abschnitt), sonst kursiv (Vortrag). „Fine“, „D.C. …“
-   *  und „D.S. …“ gelten am Taktende und stehen deshalb dort; beim Abspielen werden sie befolgt. */
+   *  und „D.S. …“ gelten am Taktende und stehen deshalb dort; beim Abspielen werden sie befolgt.
+   *  Aus „Tempo 96“ oder „Allegro = 126“ wird eine Metronomangabe. */
   function textEinfuegen(doc, nr, text, vorNote) {
     text = String(text || "").replace(/\s+/g, " ").trim().slice(0, 60);
     let m = takt(doc, nr);
     if (!m || !text) return null;
+    const metronom = metronomLesen(text);
+    if (metronom) {
+      const z = zustandBei(doc, nr);
+      const d = metronomAngabe(doc, { ...schlag(z.beats, z.beatType), ...metronom });
+      m.insertBefore(d, textStelle(m, false, vorNote));
+      return d;
+    }
     const d = doc.createElement("direction");
     d.setAttribute("placement", "above");
     const typ = doc.createElement("direction-type");
@@ -1063,6 +1072,111 @@ const NotenXML = (() => {
     letzter.insertBefore(ende, textStelle(letzter, true, null));
     gabelNummerieren(anfang, ende);
     return true;
+  }
+
+  /* ---------- Tempo und Taktschläge ---------- */
+
+  /** Zählzeit einer Taktart, mit ihrer Länge in Vierteln: 6/8 zählt in punktierten Vierteln, 2/2 in Halben. */
+  function schlag(beats, beatType) {
+    const einheit = beatType === 2 ? "half" : beatType >= 8 && beats % 3 !== 0 ? "eighth" : "quarter";
+    const punkt = beatType >= 8 && beats % 3 === 0;
+    return { einheit, punkt, viertel: WERTE[einheit] * (punkt ? 1.5 : 1), zeichen: ZEICHEN[einheit] + (punkt ? "." : "") };
+  }
+
+  /** „♩ = 126“ aus einer Metronomangabe, sonst "". */
+  function metronomText(d) {
+    const m = d.querySelector("direction-type > metronome");
+    if (!m || !kind(m, "per-minute")) return "";
+    return `${ZEICHEN[text(m, "beat-unit", "quarter")] || "♩"}${kind(m, "beat-unit-dot") ? "." : ""} = ${text(m, "per-minute")}`;
+  }
+
+  /** Getippte Metronomangabe („Tempo 96“, „Allegro 126“, „Allegro = 126“, „♩. = 60“, „Halbe = 72“) oder null.
+   *  Ohne Notenwert zählt die Zählzeit der Taktart. */
+  function metronomLesen(t) {
+    const m = /^(?:tempo\s+|(.*?)[\s(]*(♩|♪|viertel|halbe|achtel)?(\.)?\s*=\s*(?:ca\.?\s*)?)(\d{2,3})\)?$/i.exec(t)
+      || (tempoWort(t) && /^(\D+?)\s*()()(\d{2,3})$/.exec(t));
+    if (!m || m[4] < 30 || m[4] > 300) return null;
+    const einheit = { "♩": "quarter", viertel: "quarter", halbe: "half", "♪": "eighth", achtel: "eighth" }[(m[2] || "").toLowerCase()];
+    return { wort: (m[1] || "").trim(), zahl: Number(m[4]), ...(einheit ? { einheit, punkt: !!m[3] } : {}) };
+  }
+
+  function metronomAngabe(doc, { wort, zahl, einheit, punkt }) {
+    const neu = (name, inhalt = null, eltern = null) => {
+      const el = doc.createElement(name);
+      if (inhalt !== null) el.textContent = String(inhalt);
+      if (eltern) eltern.appendChild(el);
+      return el;
+    };
+    const d = neu("direction");
+    d.setAttribute("placement", "above");
+    if (wort) neu("words", wort, neu("direction-type", null, d)).setAttribute("font-weight", "bold");
+    const m = neu("metronome", null, neu("direction-type", null, d));
+    neu("beat-unit", einheit, m);
+    if (punkt) neu("beat-unit-dot", null, m);
+    neu("per-minute", zahl, m);
+    neu("sound", null, d).setAttribute("tempo", String(zahl * WERTE[einheit] * (punkt ? 1.5 : 1)));
+    return d;
+  }
+
+  // Tempowörter ohne Zahl: übliche Schläge je Minute. Es zählt nur der Anfang der Angabe („Allegro con brio“).
+  const TEMPO_WORT = [
+    [/^(grave|largo)\b/i, 50], [/^(larghetto|adagio|lento|langsam|getragen|ruhig)\b/i, 66], [/^andante\b/i, 76],
+    [/^andantino\b/i, 84], [/^(moderato|mäßig)\b/i, 96], [/^allegretto\b/i, 112], [/^allegro\s+moderato\b/i, 116],
+    [/^(allegro|lebhaft|schnell)\b/i, 126], [/^(vivace|vivo)\b/i, 144], [/^presto\b/i, 168],
+    [/^((tempo\s+di\s+)?mar(cia|sch|ch)|(im\s+)?marschtempo)\b/i, 112], [/^(tempo\s+di\s+)?(valse|walzer|waltz)\b/i, 168],
+  ];
+  const tempoWort = (t) => (TEMPO_WORT.find(([muster]) => muster.test(t)) || [null, 0])[1];
+
+  /** Tempo aus einer Angabe über den Noten in Vierteln je Minute, sonst null. s: Zählzeit, jetzt: bisheriges Tempo. */
+  function tempoAus(d, s, jetzt, erstes) {
+    const m = d.querySelector("direction-type > metronome");
+    const zahl = m && /\d{2,3}/.exec(text(m, "per-minute"));
+    if (zahl) return Number(zahl[0]) * (WERTE[text(m, "beat-unit", "quarter")] || 1) * (kind(m, "beat-unit-dot") ? 1.5 : 1);
+    const klang = kinder(d, "sound").find((x) => Number(x.getAttribute("tempo")) > 0);
+    if (klang) return Number(klang.getAttribute("tempo"));
+    const w = Array.from(d.querySelectorAll("direction-type > words")).map((x) => x.textContent.trim()).join(" ");
+    if (!w || w.length > 40) return null;
+    const wort = tempoWort(w);
+    const z = (wort ? /(\d{2,3})(?:\s*[-–]\s*\d{2,3})?\)?$/ : /(?:[=≈~(]|^tempo)\s*(?:ca\.?\s*)?(\d{2,3})(?:\s*[-–]\s*\d{2,3})?\)?$/i).exec(w);
+    if (z && z[1] >= 30 && z[1] <= 300) return Number(z[1]) * s.viertel;                       // „Allegro (126)“
+    if (/^tempo\s*(i|1|primo)\b/i.test(w)) return erstes;
+    const mosso = /^(?:un\s+)?(?:poco\s+)?(pi[uù]|meno)\s+mosso/i.exec(w);
+    if (mosso) return (jetzt || 100 * s.viertel) * (/^m/i.test(mosso[1]) ? 0.88 : 1.12);
+    return wort ? wort * s.viertel : null;
+  }
+
+  /** Je Spielblock (Liste wie spielBloecke), Längen in Vierteln: laenge eines Takts nach der Taktart, wirkliche dauer
+   *  des Blocks, Zählzeit, Tempo in Vierteln je Minute (null: steht nicht da) und ob es ein Auftakt sein kann. Eine Tempoangabe in der hinteren Hälfte eines Takts gilt ab dem nächsten. */
+  function zeitmass(doc, bloecke) {
+    const alle = takte(doc);
+    let beats = 4, beatType = 4, tempo = null, erstes = null, danach = null;
+    return (bloecke || spielBloecke(doc)).map((b) => {
+      tempo = danach || tempo;
+      danach = null;
+      let dauer = 0;
+      for (const m of alle.slice(b.start, b.ende + 1)) {
+        let pos = 0, bis = 0;
+        for (const el of Array.from(m.children)) {
+          if (el.tagName === "attributes" && kind(el, "time")) {
+            beats = Number(text(kind(el, "time"), "beats", "4")) || 4;
+            beatType = Number(text(kind(el, "time"), "beat-type", "4")) || 4;
+          } else if (el.tagName === "note") {
+            if (!kind(el, "chord") && !kind(el, "grace")) pos += Number(text(el, "duration", "0")) || 0;
+          } else if (el.tagName === "backup" || el.tagName === "forward") {
+            pos += (el.tagName === "forward" ? 1 : -1) * (Number(text(el, "duration", "0")) || 0);
+          } else if (el.tagName === "direction") {
+            const neu = tempoAus(el, schlag(beats, beatType), tempo, erstes);
+            if (!neu) continue;
+            erstes = erstes || neu;
+            if (pos * 2 < TEILE * 4 * beats / beatType) tempo = neu; else danach = neu;
+          }
+          bis = Math.max(bis, pos);
+        }
+        dauer += bis / TEILE;
+      }
+      return { laenge: 4 * beats / beatType, dauer, schlag: schlag(beats, beatType), tempo,
+               auftakt: b.start === 0 || alle[b.start].getAttribute("implicit") === "yes" };
+    });
   }
 
   /* ---------- Lautstärke beim Abspielen: Dynamik und Gabeln ---------- */
@@ -1425,6 +1539,6 @@ const NotenXML = (() => {
     spielBloecke, ablauf, ablaufText,
     sprungArt, spruengeAuszeichnen, zeichenEinfuegen,
     kreuzUmschalten,
-    gabelEinfuegen, gabelVerlaengern, gabelEnde, lautstaerkeAngaben, pegelVerlauf,
+    gabelEinfuegen, gabelVerlaengern, gabelEnde, lautstaerkeAngaben, pegelVerlauf, schlag, zeitmass,
   };
 })();

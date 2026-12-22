@@ -9,9 +9,10 @@ const Partitur = (() => {
     takte: new Map(),       // Taktnummer -> {status, gruende, seite, box}
     bestaetigt: new Set(),  // vom Benutzer als richtig bestätigte Takte
     meta: { titel: "", stimme: "", instrument: "c", komponist: "" },
-    quelle: null,           // {art: "scan"|"bibliothek", auftrag, id}
+    quelle: null,           // {art: "scan"|"bibliothek", auftrag, id, stand (Änderungszeit in der Bibliothek)}
+    marke: null,            // bei jedem Öffnen eine neue: Ist nach langem Warten noch dasselbe Stück offen?
     bilder: [],             // Seitenbilder (Blob) für die Original-Ausschnitte
-    anzeige: { nach: null, oktave: 0 },
+    anzeige: { nach: null, oktave: 0, tempo: null },     // tempo: vom Nutzer gewählt, null = wie auf dem Blatt
     zoom: 40,
     rueckgaengig: [],
     geaendert: false,       // noch nicht in der Bibliothek gespeichert
@@ -70,8 +71,8 @@ const Partitur = (() => {
 
   /** Wartet, bis der Server antwortet (ein schlafender Server braucht beim ersten Mal bis zu 1–2 Minuten).
    *  Die Abfrage wartet auf dem Server bis zu 20 s auf „bereit“ – solange sie offen ist, lädt Cloud Run
-   *  die Erkennung mit voller Kraft. */
-  async function serverWecken(melde, abbrechen = () => false) {
+   *  die Erkennung mit voller Kraft. Bibliothek und PDF brauchen die Erkennung nicht (erkennung = false). */
+  async function serverWecken(melde, abbrechen = () => false, erkennung = true) {
     const { adresse } = server();
     if (!adresse) throw new Error("Bitte in den Einstellungen die Server-Adresse eintragen.");
     const ende = Date.now() + 240000;
@@ -79,10 +80,10 @@ const Partitur = (() => {
     while (Date.now() < ende && !abbrechen()) {
       const t0 = Date.now();
       try {
-        const a = await fetch(adresse + "/api/status?warten=20", { cache: "no-store" });
+        const a = await fetch(adresse + "/api/status" + (erkennung ? "?warten=20" : ""), { cache: "no-store" });
         if (a.ok) {
           const s = await a.json();
-          if (s.bereit) return s;
+          if (s.bereit || !erkennung) return s;
           melde("Server startet, Notenerkennung wird geladen …");
         } else {
           melde("Server wird geweckt … (beim ersten Mal 1–2 Minuten)");
@@ -231,7 +232,7 @@ const Partitur = (() => {
   function laufAnsehen() {
     const l = lauf;
     if (!l) return;
-    spieler.stoppen();
+    abspielStopp();
     warteseite(l, l.name || "Noten erkennen");
     l.fehler = "";
     laufZeigen();
@@ -398,8 +399,8 @@ const Partitur = (() => {
   async function laufVerwerfen() {
     const l = lauf;
     if (!l) return true;
-    if (!l.fehler && !(await fragen(l.ergebnis ? "Die fertig erkannten Noten sind noch nicht geöffnet. Trotzdem wegwerfen?"
-                                               : "Die laufende Notenerkennung abbrechen?"))) return false;
+    if (!l.fehler && !(await (l.ergebnis ? fragen("Die fertig erkannten Noten sind noch nicht geöffnet. Trotzdem wegwerfen?", "Wegwerfen", "Behalten")
+      : fragen("Die laufende Notenerkennung abbrechen?", "Erkennung abbrechen", "Weiterlaufen lassen")))) return false;
     if (lauf === l) {
       lauf = null;
       await laufSichern();
@@ -420,10 +421,14 @@ const Partitur = (() => {
 
   /** Das Gerät merkt sich nur ein Stück. Steckt darin Handarbeit, die nicht in der Bibliothek ist, vorher fragen. */
   async function ersetzenErlaubt() {
+    if (speicherVorgang) {                                    // geht das Speichern schief, gibt es die Korrekturen nur hier
+      melden("Das vorige Stück wird noch gespeichert …");
+      await speicherVorgang;
+    }
     const e = P.doc ? P : await vorgang("meta", "readonly", (s) => s.get("partitur"));
     if (!e || !e.handarbeit) return true;
     return fragen(`In „${(e.meta && e.meta.titel) || "Ohne Titel"}“ sind Korrekturen, die noch nicht in der Bibliothek gespeichert sind. `
-      + "Beim Öffnen des anderen Stücks gehen sie verloren. Trotzdem öffnen?");
+      + "Beim Öffnen des anderen Stücks gehen sie verloren. Trotzdem öffnen?", "Trotzdem öffnen");
   }
 
   /** Der Name, den der Nutzer selbst eingetippt hat – "" beim vorbelegten „Noten 10.11.2026“. */
@@ -438,8 +443,10 @@ const Partitur = (() => {
 
   /* ---------- Öffnen und Zeichnen ---------- */
 
-  function oeffnen({ musicxml, takte, bilder, meta, quelle, bestaetigt }) {
+  function oeffnen({ musicxml, takte, bilder, meta, quelle, bestaetigt, anzeige }) {
+    abspielStopp();
     P.doc = NotenXML.laden(musicxml);
+    P.marke = {};
     NotenXML.balkenSetzen(P.doc);
     NotenXML.vorzeichenSetzen(P.doc);
     NotenXML.spruengeAuszeichnen(P.doc);             // „D.C. al Fine“ als Text ohne Abspiel-Angabe (ältere Stücke)
@@ -449,12 +456,16 @@ const Partitur = (() => {
     P.bilder = bilder || [];
     P.meta = { titel: "", stimme: "", instrument: "b", komponist: "", ...meta };
     P.quelle = quelle;
-    P.anzeige = { nach: P.meta.instrument, oktave: "auto" };
+    P.anzeige = { nach: P.meta.instrument, oktave: "auto", tempo: null, ...anzeige };
     P.rueckgaengig = [];
     P.geaendert = false;
     P.handarbeit = false;
-    bildschirm = P;
     NotenXML.titelSetzen(P.doc, P.meta.titel, P.meta.stimme);
+    stueckZeigen();
+  }
+
+  function stueckZeigen() {
+    bildschirm = P;
     $("#partitur-titel").textContent = P.meta.titel || "Partitur";
     fortschritt("", false);
     $("#partitur").classList.remove("ohne-noten");
@@ -508,7 +519,8 @@ const Partitur = (() => {
       pageMarginLeft: 20, pageMarginRight: 20, pageMarginTop: 20, pageMarginBottom: 20,
       expandNever: true,                               // die Abspielfolge bestimmt NotenXML.ablauf
     });
-    vrv.loadData(anzeigeText());
+    vrv.resetXmlIdSeed(1);                             // gleiche Noten, gleiche Kennungen: Beim Abspielen läuft die
+    vrv.loadData(anzeigeText());                       // Markierung nach dem Drehen des Handys weiter
     let svg = "";
     for (let i = 1; i <= vrv.getPageCount(); i++) svg += vrv.renderToSVG(i);
     feld.innerHTML = svg;
@@ -978,92 +990,206 @@ const Partitur = (() => {
 
   /* ---------- Abspielen ---------- */
 
-  let tempo = 100;
+  let spiel = null;         // was gerade gespielt wird: notenZumAbspielen() und der Einsatz (ab, in Sekunden)
+
+  /** Einstellung, die dieses Gerät sich merkt (Vorzählen, Metronom, Notengröße); ohne wert: lesen. */
+  function gemerkt(name, wert) {
+    try {
+      if (wert === undefined) return localStorage.getItem(name);
+      localStorage.setItem(name, String(wert));
+    } catch (_) { /* kein Speicher */ }
+    return null;
+  }
+
+  /** Tempo in Schlägen je Minute (jetzt): vom Nutzer gewählt, sonst wie auf dem Blatt (blatt), sonst 100.
+   *  mass: Taktart und Zählzeit je Spielblock; faktoren: Tempowechsel im Stück gegenüber dem Anfang. */
+  function tempoLesen(bloecke) {
+    const mass = NotenXML.zeitmass(P.doc, bloecke);
+    const { schlag, tempo } = mass[0];
+    const basis = tempo || 100 * schlag.viertel;
+    const blatt = tempo ? Math.round(tempo / schlag.viertel) : null;
+    return { mass, schlag, blatt, jetzt: P.anzeige.tempo || blatt || 100, faktoren: mass.map((z) => (z.tempo || basis) / basis) };
+  }
+
+  function tempoZeigen() {
+    const { schlag, jetzt, blatt } = tempoLesen();
+    for (const feld of ["#wert-tempo", "#spiel-tempo"]) $(feld).textContent = `${schlag.zeichen} = ${jetzt}`;
+    $("#dialog-menue [name=tempo]").value = jetzt;
+    $("#tempo-blatt").textContent = `Tempo vom Blatt: ${schlag.zeichen} = ${blatt}`;
+    $("#tempo-blatt").classList.toggle("versteckt", !blatt || blatt === jetzt);
+  }
+
+  /** wert: Schläge je Minute, null = wie auf dem Blatt. Läuft das Stück gerade, geht es im neuen Tempo weiter. */
+  function tempoSetzen(wert) {
+    P.anzeige.tempo = wert === null ? null : Math.min(240, Math.max(30, wert));
+    tempoZeigen();
+    neuAnsetzen();
+    merken();
+  }
+
   /** Ohne Angabe: starten bzw. stoppen (Knopf). Mit Taktnummer: ab diesem Takt spielen – auch wenn
    *  schon gespielt wird (Antippen eines Takts während des Abspielens). */
-  async function abspielen(abTakt) {
-    const knopf = $("#knopf-abspielen");
+  function abspielen(abTakt) {
     const start = typeof abTakt === "number" ? abTakt : null;
-    if (start === null && spieler.laeuft) {
-      spieler.stoppen();
-      markierungLoeschen();
-      knopf.textContent = "▶ Abspielen";
-      return;
-    }
-    if (!vrv) return;
-    const { noten, takteZeit, faktor } = notenZumAbspielen();
-    if (!noten.length) return;
-    let ab = 0;
+    const lief = spieler.laeuft;
+    if (start === null && lief) { abspielStopp(); return; }
+    if (!vrv || !P.doc) return;
+    const daten = notenZumAbspielen();
+    if (!daten.noten.length) return;
+    let tk = daten.takteZeit[0];
     const von = start !== null ? start : editorTakt;
     if (von !== null) {
       // eine Mehrtaktpause ist im Notenbild ein Takt: der letzte Takt mit Nummer <= von
       const takte = Array.from($("#partitur-noten").querySelectorAll("g.measure")).filter((x) => idZuTakt.get(x.id) <= von);
       const g = takte[takte.length - 1];
-      const tk = g && takteZeit.find((x) => x.id === g.id);
-      if (tk) ab = (tk.t / 1000) * faktor;
+      tk = (g && daten.takteZeit.find((x) => x.id === g.id)) || tk;
     }
-    markierungLoeschen();
-    abspielenAb(noten, ab, knopf);
+    abspielStart(daten, tk.t, !lief && gemerkt("vorzaehlen") === "1" ? vorzaehler(tk) : []);
   }
 
-  /** Noten in Abspielreihenfolge. Verovio liefert die Zeiten für das Stück, wie es dasteht (jeder Takt
-   *  einmal). Die Reihenfolge mit Wiederholungen, Volten und Sprüngen (D.C., D.S., Fine, Coda)
-   *  bestimmt NotenXML.ablauf – jede Note behält dabei ihre Kennung aus dem Notenbild. */
+  /** Schläge des Vorzählens: ein Takt (mindestens zwei Schläge) in der Taktart des Einsatzes. Vor einem Auftakt
+   *  zählt auch der angefangene Takt mit („1 2 3 4 1 2 3“ vor einem Viertel Auftakt). */
+  function vorzaehler({ t, viertel, mass, fehlt }) {
+    const ganz = mass.laenge * (mass.laenge < 2 * mass.schlag.viertel ? 2 : 1) + fehlt;
+    const aus = [];
+    for (let q = 0; q < ganz - 0.01; q += mass.schlag.viertel) aus.push({ zeit: t - (ganz - q) * viertel, betont: q % mass.laenge < 0.01 });
+    return aus;
+  }
+
+  /** An der Wiedergabe hat sich etwas geändert (Tempo, Transposition): an derselben Stelle weiterspielen. */
+  function neuAnsetzen() {
+    if (!spieler.laeuft || !spiel) return;
+    const jetzt = Math.max(spieler.stelle(), spiel.ab);
+    const k = Math.max(0, spiel.takteZeit.findLastIndex((x) => x.t <= jetzt));
+    const alt = spiel.takteZeit[k];
+    const daten = notenZumAbspielen();
+    const neu = daten.takteZeit[k];
+    if (neu) abspielStart(daten, neu.t + (alt.dauer ? (jetzt - alt.t) / alt.dauer : 0) * neu.dauer);
+  }
+
+  async function abspielStart(daten, ab, vorzaehlen = []) {
+    spiel = { ...daten, ab };
+    markierungLoeschen();
+    let letzteZeile = null;
+    const beginnt = spieler.spielen(daten.noten, {
+      ab, vorzaehlen, schlaege: daten.schlaege,
+      beiNote: (id, an) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.classList.toggle("spielt", an);
+        const zeile = an && el.closest("g.system");
+        if (zeile && zeile.id !== letzteZeile) {
+          letzteZeile = zeile.id;
+          zeile.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+      },
+      fertig: abspielStopp,
+    });
+    abspielZeigen(true);
+    try {
+      await beginnt;
+    } catch (_) {
+      abspielStopp();
+      melden("Der Ton lässt sich gerade nicht einschalten. Bitte noch einmal versuchen.");
+    }
+  }
+
+  function abspielStopp() {
+    spieler.stoppen();
+    if (!spiel) return;
+    spiel = null;
+    markierungLoeschen();
+    abspielZeigen(false);
+  }
+
+  function abspielZeigen(an) {
+    $("#knopf-abspielen").textContent = an ? "⏹ Stopp" : "▶ Abspielen";
+    $("#spiel-leiste").classList.toggle("versteckt", !an);
+    if (an) tempoZeigen();
+    bildschirmAnlassen();
+  }
+
+  // Beim Abspielen soll das iPhone nicht nach 30 Sekunden den Bildschirm sperren
+  let wachhalter = null;
+  let wachhalterWechsel = false;
+  async function bildschirmAnlassen() {
+    if (wachhalterWechsel || !navigator.wakeLock) return;
+    wachhalterWechsel = true;
+    try {
+      while (spieler.laeuft !== !!wachhalter) {               // während des Wartens kann sich das wieder ändern
+        const w = wachhalter || await navigator.wakeLock.request("screen");
+        if (wachhalter) { wachhalter = null; await w.release(); continue; }
+        wachhalter = w;
+        w.addEventListener("release", () => { if (wachhalter === w) wachhalter = null; });
+      }
+    } catch (_) { /* geht nicht überall und nicht im Hintergrund */ }
+    wachhalterWechsel = false;
+  }
+
+  /** Alles fürs Abspielen, Zeiten in Sekunden: noten in Abspielreihenfolge, schlaege (Metronom), takteZeit (Anfang,
+   *  Dauer und Zählzeit jedes Takts). Verovio liefert die Zeiten für das Stück, wie es dasteht (jeder Takt einmal).
+   *  Die Reihenfolge mit Wiederholungen, Volten und Sprüngen (D.C., D.S., Fine, Coda) bestimmt NotenXML.ablauf –
+   *  jede Note behält dabei ihre Kennung aus dem Notenbild. */
   function notenZumAbspielen() {
     const zeitmap = vrv.renderToTimemap({ includeMeasures: true });
     const ereignisse = typeof zeitmap === "string" ? JSON.parse(zeitmap) : zeitmap;
-    const faktor = 120 / tempo;                     // Verovio rechnet ohne Tempoangabe mit ♩ = 120
     const verschiebung = Instrumente.klingend(P.anzeige.nach || P.meta.instrument);
-    // Blöcke in der Reihenfolge des Notenbilds (eine Mehrtaktpause ist ein Block), Zeiten in ms bei ♩ = 120
+    // Blöcke in der Reihenfolge des Notenbilds (eine Mehrtaktpause ist ein Block), Zeiten in Vierteln
     const linear = [];
     let schluss = 0;
+    let verovioTempo = 120;                         // nur um die Notendauern (ms) in Viertel umzurechnen
     for (const e of ereignisse) {
-      schluss = Math.max(schluss, e.tstamp);
-      if (e.measureOn) linear.push({ id: e.measureOn, t: e.tstamp, noten: [] });
+      if (e.tempo) verovioTempo = e.tempo;
+      schluss = Math.max(schluss, e.qstamp);
+      if (e.measureOn) linear.push({ id: e.measureOn, t: e.qstamp, noten: [] });
       if (!linear.length) continue;
+      const b = linear[linear.length - 1];
       for (const id of e.on || []) {
         const w = vrv.getMIDIValuesForElement(id);
         if (!w || w.pitch === undefined) continue;
-        linear[linear.length - 1].noten.push({ id, roh: w.time, rohDauer: w.duration, midi: w.pitch + verschiebung });
-        schluss = Math.max(schluss, w.time + w.duration);
+        const lang = (w.duration * verovioTempo) / 60000;
+        b.noten.push({ id, q: e.qstamp - b.t, lang, midi: w.pitch + verschiebung });
+        schluss = Math.max(schluss, e.qstamp + lang);
       }
     }
-    linear.forEach((b, i) => {
-      const vorher = i ? linear[i - 1].ende - linear[i - 1].t : 0;      // Schlusstakt nur mit Pausen: so lang wie der davor
-      b.ende = i + 1 < linear.length ? linear[i + 1].t : Math.max(schluss, b.t + vorher);
+    const bloecke = NotenXML.spielBloecke(P.doc);
+    const passend = bloecke.length === linear.length;
+    const tempo = tempoLesen(bloecke);
+    linear.forEach((b, i) => {                      // hinter dem Schlusstakt fängt keiner mehr an: seine Länge steht in den Noten
+      b.laenge = i + 1 < linear.length ? linear[i + 1].t - b.t : Math.max(schluss - b.t, passend ? tempo.mass[i].dauer : 0);
     });
     // Faulenzer: Verovio spielt Wiederholungstakte nicht – die Noten des Vortakts dort einsetzen
     for (let i = 1; i < linear.length; i++) {
       const g = document.getElementById(linear[i].id);
       const zeichen = g && g.querySelector(".mRpt");
-      if (!zeichen) continue;
-      const vor = linear[i - 1];
-      linear[i].noten = vor.noten.map((x) => ({ ...x, roh: x.roh - vor.t + linear[i].t, id: zeichen.id || x.id }));
+      if (zeichen) linear[i].noten = linear[i - 1].noten.map((x) => ({ ...x, id: zeichen.id || x.id }));
     }
-    const bloecke = NotenXML.spielBloecke(P.doc);
-    const passend = bloecke.length === linear.length;
     const folge = passend ? NotenXML.ablauf(P.doc, bloecke) : linear.map((_, i) => i);
-    // Lautstärke: Dynamik (p, mf, f …) und Gabeln, in der Reihenfolge des Notenbilds (Viertel = 500 ms)
-    const pegel = passend ? NotenXML.pegelVerlauf(NotenXML.lautstaerkeAngaben(P.doc, bloecke), linear.map((b) => (b.ende - b.t) / 500)) : null;
-    const noten = [];
-    const takteZeit = [];                           // Blockanfänge in Abspielreihenfolge (ms bei ♩ = 120)
+    // Lautstärke: Dynamik (p, mf, f …) und Gabeln, in der Reihenfolge des Notenbilds
+    const pegel = passend ? NotenXML.pegelVerlauf(NotenXML.lautstaerkeAngaben(P.doc, bloecke), linear.map((b) => b.laenge)) : null;
+    const noten = [], schlaege = [], takteZeit = [];
     const weisen = new Map();
-    let versatz = 0;
+    let zeit = 0;
     for (const i of folge) {
       const b = linear[i];
-      takteZeit.push({ id: b.id, t: versatz });
+      const mass = tempo.mass[passend ? i : 0];
+      const viertel = 60 / (tempo.jetzt * tempo.schlag.viertel * (passend ? tempo.faktoren[i] : 1));      // Sekunden
+      const fehlt = mass.auftakt ? Math.max(0, mass.laenge - b.laenge) : 0;                              // vor dem Auftakt
+      takteZeit.push({ id: b.id, t: zeit, dauer: b.laenge * viertel, viertel, mass, fehlt });
       for (const x of b.noten) {
         if (!weisen.has(x.id)) weisen.set(x.id, spielweise(x.id));
-        const roh = x.roh - b.t + versatz;
-        const eintrag = { ...x, roh, zeit: (roh / 1000) * faktor, dauer: Math.max(0.05, (x.rohDauer / 1000) * faktor), ...weisen.get(x.id) };
-        const f = pegel ? pegel(i, (x.roh - b.t) / 500) : 1;
+        const eintrag = { id: x.id, midi: x.midi, zeit: zeit + x.q * viertel, dauer: Math.max(0.05, x.lang * viertel), ...weisen.get(x.id) };
+        const f = pegel ? pegel(i, x.q) : 1;
         if (Math.abs(f - 1) > 0.005) eintrag.lautstaerke = (eintrag.lautstaerke || 0.22) * f;
         noten.push(eintrag);
       }
-      versatz += b.ende - b.t;
+      for (let q = 0; q < fehlt + b.laenge - 0.01; q += mass.schlag.viertel) {
+        if (q >= fehlt - 0.01) schlaege.push({ zeit: zeit + (q - fehlt) * viertel, betont: q % mass.laenge < 0.01 });
+      }
+      zeit += b.laenge * viertel;
     }
     noten.sort((a, b) => a.zeit - b.zeit);
-    return { noten, takteZeit, faktor };
+    return { noten, schlaege, takteZeit };
   }
 
   // Artikulation beim Abspielen: Staccato/Keil kürzer, Akzent/Marcato lauter (MEI-Namen von Verovio)
@@ -1086,27 +1212,6 @@ const Partitur = (() => {
     try { kopf = vrv.getElementAttr(id) || {}; if (typeof kopf === "string") kopf = JSON.parse(kopf); } catch (_) { kopf = {}; }
     if (kopf["head.shape"] === "x") ergebnis.geraeusch = true;
     return ergebnis;
-  }
-
-  async function abspielenAb(noten, ab, knopf) {
-    knopf.textContent = "⏹ Stopp";
-    let letzteZeile = null;
-    await spieler.spielen(noten, {
-      ab,
-      beiNote: (id, an) => {
-        const el = document.getElementById(id);
-        if (!el) return;
-        el.classList.toggle("spielt", an);
-        if (an) {
-          const zeile = el.closest("g.system");
-          if (zeile && zeile !== letzteZeile) {
-            letzteZeile = zeile;
-            zeile.scrollIntoView({ block: "center", behavior: "smooth" });
-          }
-        }
-      },
-      fertig: () => { knopf.textContent = "▶ Abspielen"; markierungLoeschen(); },
-    });
   }
 
   function markierungLoeschen() {
@@ -1138,6 +1243,7 @@ const Partitur = (() => {
     const okt = d.querySelector("[name=oktave]:checked").value;
     P.anzeige.oktave = okt === "auto" ? "auto" : Number(okt);
     zeichnen();
+    neuAnsetzen();
     merken();
   }
 
@@ -1148,13 +1254,17 @@ const Partitur = (() => {
     return name.normalize("NFC").replace(/[\\/:*?"<>|]+/g, "-").slice(0, 120);
   }
 
+  /** Teilen-Menü öffnen, sonst herunterladen. Das iPhone öffnet das Menü nur kurz nach einem Fingertipp: Hat das
+   *  Erstellen länger gedauert, braucht es einen neuen. */
   async function teilen(datei) {
-    if (navigator.canShare && navigator.canShare({ files: [datei] })) {
-      try { await navigator.share({ files: [datei], title: datei.name }); return; } catch (f) {
-        if (f.name === "AbortError") return;
-      }
+    if (!(navigator.canShare && navigator.canShare({ files: [datei] }))) { herunterladen(datei); return; }
+    try {
+      await navigator.share({ files: [datei], title: datei.name });
+    } catch (f) {
+      if (f.name === "NotAllowedError") {
+        if (await fragen(`„${datei.name}“ ist fertig.`, "Teilen / Sichern …", "Schließen")) await teilen(datei);
+      } else if (f.name !== "AbortError") herunterladen(datei);
     }
-    herunterladen(datei);
   }
 
   async function pdfErstellen() {
@@ -1163,7 +1273,7 @@ const Partitur = (() => {
     const alt = knopf.textContent;
     knopf.textContent = "PDF wird erstellt …";
     try {
-      await serverWecken((t) => { knopf.textContent = t.length > 30 ? "Server wird geweckt …" : t; });
+      await serverWecken((t) => { knopf.textContent = t.length > 30 ? "Server wird geweckt …" : t; }, undefined, false);
       const u = umschrift();
       const zusatz = u.text ? Instrumente.finden(P.anzeige.nach).kurz : "";
       const name = dateiName(zusatz);
@@ -1203,55 +1313,140 @@ const Partitur = (() => {
     d.showModal();
   }
 
-  async function speichernSchliessen() {
+  let speicherVorgang = null;       // läuft gerade ein Speichern? (Versprechen, das nie scheitert)
+  function speichernSchliessen() {
     const d = $("#dialog-speichern");
     if (d.returnValue !== "ok") return;
+    if (speicherVorgang) { melden("Das vorige Speichern läuft noch – bitte gleich noch einmal."); return; }
     P.meta.titel = d.querySelector("[name=titel]").value.trim() || P.meta.titel || "Ohne Titel";
     P.meta.stimme = d.querySelector("[name=stimme]").value.trim();
     P.meta.komponist = d.querySelector("[name=komponist]").value.trim();
     P.meta.instrument = d.querySelector("[name=instrument]").value;
     NotenXML.titelSetzen(P.doc, P.meta.titel, P.meta.stimme);
     $("#partitur-titel").textContent = P.meta.titel;
+    speicherVorgang = speichern().finally(() => { speicherVorgang = null; });
+  }
+
+  /** Das offene Stück in die Bibliothek legen. Bis ein schlafender Server antwortet, vergeht Zeit: Was der Nutzer
+   *  bis dahin ändert, gilt weiter als ungespeichert, und ein anderes Stück bleibt unberührt. */
+  async function speichern() {
+    const { marke, bilder, handarbeit, quelle } = P;
+    const sid = quelle && quelle.art === "bibliothek" ? quelle.id : null;
+    const takte = Array.from(P.takte.values()).map((t) => ({ ...t, bestaetigt: P.bestaetigt.has(t.nr) }));
+    const stueck = { ...P.meta, musicxml: NotenXML.alsText(P.doc), auftrag: (quelle && quelle.auftrag) || "", unsicher: offeneTakte().length,
+                     korrigiert: takte.filter((t) => t.status === "korrigiert").length, takte, stand: (sid && quelle.stand) || "" };
+    const senden = (id, inhalt) => json("/api/bibliothek" + (id ? "?sid=" + encodeURIComponent(id) : ""), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(inhalt) });
+    P.geaendert = P.handarbeit = false;
+    melden("Wird in der Bibliothek gespeichert …");
     try {
-      melden("Wird in der Bibliothek gespeichert …");
-      const takte = Array.from(P.takte.values()).map((t) => ({ ...t, bestaetigt: P.bestaetigt.has(t.nr) }));
-      const korrigiert = takte.filter((t) => t.status === "korrigiert").length;
-      const sid = P.quelle && P.quelle.art === "bibliothek" ? P.quelle.id : null;
-      const antwort = await json("/api/bibliothek" + (sid ? "?sid=" + encodeURIComponent(sid) : ""), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...P.meta, musicxml: NotenXML.alsText(P.doc), auftrag: (P.quelle && P.quelle.auftrag) || "",
-                               unsicher: offeneTakte().length, korrigiert, takte }),
-      });
-      if (!sid && !antwort.bilder && P.bilder.length) {
-        const daten = new FormData();
-        P.bilder.forEach((b, k) => daten.append("seiten", b, `seite_${k + 1}.png`));
-        await anfrage(`/api/bibliothek/${antwort.id}/seiten`, { method: "POST", body: daten });
+      let antwort;
+      try {
+        antwort = await senden(sid, stueck);
+      } catch (f) {
+        if (f.status === 409 && (await fragen(`„${stueck.titel}“ hat inzwischen jemand anderes geändert. Deine Fassung speichern und die andere ersetzen?`,
+                                              "Meine speichern", "Abbrechen"))) antwort = await senden(sid, { ...stueck, stand: "" });
+        else if (f.status === 404 && sid) antwort = await senden(null, stueck);      // inzwischen gelöscht: neu anlegen
+        else throw f;
       }
-      P.quelle = { art: "bibliothek", id: antwort.id };
-      P.geaendert = P.handarbeit = false;
-      await merken();
-      melden("In der Bibliothek gespeichert.");
+      let eintrag = antwort.eintrag || { ...P.meta, id: antwort.id, geaendert: "" };      // ältere Server: ohne
+      if (!sid && !antwort.bilder && bilder.length) {
+        const daten = new FormData();
+        bilder.forEach((b, k) => daten.append("seiten", b, `seite_${k + 1}.png`));
+        ({ eintrag } = await (await anfrage(`/api/bibliothek/${antwort.id}/seiten`, { method: "POST", body: daten })).json());
+      }
+      await kopieMerken(antwort.id, { meta: eintrag, musicxml: stueck.musicxml, takte });
+      if (P.marke === marke) {
+        P.quelle = { art: "bibliothek", id: antwort.id, stand: eintrag.geaendert };
+        await merken();
+      }
+      melden(`„${stueck.titel}“ ist in der Bibliothek gespeichert.`);
     } catch (fehler) {
+      if (P.marke === marke) {
+        P.geaendert = true;
+        P.handarbeit = P.handarbeit || handarbeit;
+      }
       melden(fehler.message);
     }
   }
 
+  // Die Liste und die geöffneten Stücke liegen auch auf dem Gerät: So ist die Bibliothek sofort da, selbst wenn der
+  // Server noch schläft oder der Probenraum kein Netz hat. Neueres vom Server ersetzt die Kopien.
+  const KOPIEN = 60;
   let bibliotheksListe = [];
+  let kopien = [];                  // Kennungen der Stücke auf dem Gerät, zuletzt benutzte zuerst
+  let ohneNetz = false;
+
+  function listeMerken() {
+    return vorgang("meta", "readwrite", (s) => s.put({ adresse: server().adresse, zeit: Date.now(), liste: bibliotheksListe, kopien }, "bibliothek"));
+  }
+
+  async function listeHolen() {
+    const e = await vorgang("meta", "readonly", (s) => s.get("bibliothek"));
+    if (!e || e.adresse !== server().adresse) return null;
+    bibliotheksListe = e.liste;
+    kopien = e.kopien;
+    return e;
+  }
+
+  async function kopienStreichen(weg) {
+    if (!weg.length) return;
+    kopien = kopien.filter((k) => !weg.includes(k));
+    await vorgang("meta", "readwrite", (s) => { for (const k of weg) s.delete("stueck-" + k); });
+  }
+
+  /** daten: {meta, musicxml, takte} wie vom Server; meta steht auch in der Liste. */
+  async function kopieMerken(sid, daten) {
+    if (!bibliotheksListe.length) await listeHolen();
+    bibliotheksListe = [daten.meta, ...bibliotheksListe.filter((s) => s.id !== sid)].sort((a, b) => String(b.geaendert).localeCompare(String(a.geaendert)));
+    kopien = [sid, ...kopien.filter((k) => k !== sid)];
+    await kopienStreichen(kopien.slice(KOPIEN));
+    await vorgang("meta", "readwrite", (s) => s.put(daten, "stueck-" + sid));
+    await listeMerken();
+  }
+
+  /** „2026-12-22 18:05:31“ -> „22.12.2026, 18:05“ */
+  function datumText(t) {
+    const m = /^(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d)/.exec(t || "");
+    return m ? `${m[3]}.${m[2]}.${m[1]}, ${m[4]}` : t || "";
+  }
+
   async function bibliothekOeffnen() {
     bildschirm = null;
     zeigen("#bibliothek");
     const feld = $("#bibliothek-liste");
+    const stand = $("#bibliothek-stand");
+    stand.textContent = "";
     if (!server().adresse) {
       feld.innerHTML = `<p class="hinweis">Für die Vereins-Bibliothek bitte in den Einstellungen den Server eintragen.</p>`;
       return;
     }
-    feld.innerHTML = `<p class="hinweis"><span class="kreisel"></span> Bibliothek wird geladen …</p>`;
+    const alt = await listeHolen();
+    ohneNetz = false;
+    const zwischenstand = (t) => {
+      if (alt) stand.textContent = `Stand vom ${new Date(alt.zeit).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" })} – wird aktualisiert …`;
+      else feld.innerHTML = `<p class="hinweis"><span class="kreisel"></span> ${textSicher(t)}</p>`;
+    };
+    if (alt) bibliothekZeichnen();
+    zwischenstand("Bibliothek wird geladen …");
     try {
-      await serverWecken((t) => { feld.innerHTML = `<p class="hinweis"><span class="kreisel"></span> ${textSicher(t)}</p>`; });
+      await serverWecken(zwischenstand, () => $("#bibliothek").classList.contains("versteckt"), false);
+      if ($("#bibliothek").classList.contains("versteckt")) return;
       bibliotheksListe = await json("/api/bibliothek");
+      const da = new Set(bibliotheksListe.map((s) => s.id));
+      await kopienStreichen(kopien.filter((k) => !da.has(k)));
+      await listeMerken();
+      stand.textContent = "";
       bibliothekZeichnen();
     } catch (fehler) {
-      feld.innerHTML = `<p class="hinweis fehler">${textSicher(fehler.message)}</p>`;
+      if (!alt || fehler.status) {                            // kein Netz ist verschmerzbar, ein falsches Kennwort nicht
+        stand.textContent = "";
+        feld.innerHTML = `<p class="hinweis fehler">${textSicher(fehler.message)}</p>`;
+        return;
+      }
+      ohneNetz = true;
+      stand.textContent = "Kein Kontakt zum Server. Öffnen lassen sich die Stücke, die auf diesem Gerät liegen.";
+      bibliothekZeichnen();
     }
   }
 
@@ -1275,26 +1470,54 @@ const Partitur = (() => {
       const unsicher = Number(s.unsicher) > 0 ? `<span class="marke">${Number(s.unsicher)} Takt(e) ungeprüft</span>` : "";
       knopf.innerHTML = `<strong>${textSicher(s.titel || "Ohne Titel")}</strong>
         <span class="klein">${textSicher([s.stimme, s.komponist].filter(Boolean).join(" · "))}</span>
-        <span class="klein grau">${textSicher(s.geaendert || "")}</span>${unsicher}`;
+        <span class="klein grau">${textSicher(datumText(s.geaendert))}</span>${unsicher}`;
+      knopf.disabled = ohneNetz && !kopien.includes(s.id);
       knopf.addEventListener("click", () => stueckLaden(s.id));
       feld.appendChild(knopf);
     }
   }
 
+  function ausBibliothek(sid, daten) {
+    const takte = daten.takte || [];
+    oeffnen({ musicxml: daten.musicxml, takte, bilder: [], bestaetigt: takte.filter((t) => t.bestaetigt).map((t) => t.nr),
+              meta: daten.meta, quelle: { art: "bibliothek", id: sid, stand: daten.meta.geaendert } });
+  }
+
+  /** Liegt das Stück auf dem Gerät, öffnet es sofort; der Server sagt dann noch, ob es eine neuere Fassung gibt. */
   async function stueckLaden(sid) {
     if (!(await ersetzenErlaubt())) return;
     const ich = { stueck: sid };
     warteseite(ich, "Partitur");
     fortschritt("Stück wird geladen …");
+    const vomServer = json("/api/bibliothek/" + encodeURIComponent(sid)).then((daten) => ({ daten }), (fehler) => ({ fehler }));
     try {
-      const [daten] = await Promise.all([json("/api/bibliothek/" + encodeURIComponent(sid)), verovioLaden()]);
-      if (bildschirm !== ich) return;                         // inzwischen zurückgegangen
-      oeffnen({
-        musicxml: daten.musicxml, takte: daten.takte || [], bilder: [],
-        bestaetigt: (daten.takte || []).filter((t) => t.bestaetigt).map((t) => t.nr),
-        meta: daten.meta, quelle: { art: "bibliothek", id: sid },
-      });
-      await merken();
+      const [kopie] = await Promise.all([vorgang("meta", "readonly", (s) => s.get("stueck-" + sid)), verovioLaden()]);
+      let marke = null;                                       // gesetzt: Die Kopie ist offen
+      if (kopie && bildschirm === ich) {
+        ausBibliothek(sid, kopie);
+        ({ marke } = P);
+        await merken();
+      }
+      const { daten, fehler } = await vomServer;
+      if (daten) await kopieMerken(sid, daten);
+      if (!kopie) {
+        if (fehler) throw fehler;
+        if (bildschirm !== ich) return;                       // inzwischen zurückgegangen
+        ausBibliothek(sid, daten);
+        await merken();
+      } else if (marke && bildschirm === P && P.marke === marke) {
+        if (fehler) melden(fehler.status === 404 ? "Dieses Stück ist nicht mehr in der Bibliothek." : fehler.status ? fehler.message
+          : "Kein Kontakt zum Server – gezeigt wird die Fassung auf diesem Gerät.");
+        else if (daten.meta.geaendert !== kopie.meta.geaendert) {
+          if (P.geaendert || spieler.laeuft || editorTakt !== null) {
+            melden("In der Bibliothek liegt eine neuere Fassung. Öffne das Stück noch einmal, um sie zu sehen.");
+          } else {
+            ausBibliothek(sid, daten);
+            await merken();
+            melden("Neuere Fassung aus der Bibliothek geladen.");
+          }
+        }
+      }
     } catch (fehler) {
       if (bildschirm !== ich) return;
       fortschritt("", false);
@@ -1303,15 +1526,20 @@ const Partitur = (() => {
   }
 
   async function loeschen() {
-    if (!P.quelle || P.quelle.art !== "bibliothek") return;
-    if (!(await fragen(`„${P.meta.titel}“ aus der Vereins-Bibliothek löschen?`))) return;
+    const { marke, quelle } = P;
+    if (!quelle || quelle.art !== "bibliothek") return;
+    if (!(await fragen(`„${P.meta.titel}“ aus der Vereins-Bibliothek löschen? Das gilt für alle im Verein.`, "Löschen"))) return;
     try {
-      await anfrage("/api/bibliothek/" + encodeURIComponent(P.quelle.id), { method: "DELETE" });
+      await anfrage("/api/bibliothek/" + encodeURIComponent(quelle.id), { method: "DELETE" });
       melden("Gelöscht.");
+      await kopienStreichen([quelle.id]);
+      bibliotheksListe = bibliotheksListe.filter((s) => s.id !== quelle.id);
+      await listeMerken();
+      if (P.marke !== marke) return;                // inzwischen ist ein anderes Stück offen
       P.quelle = { art: "scan" };
       P.geaendert = true;                           // nur noch auf diesem Gerät vorhanden
       await merken();
-      bibliothekOeffnen();
+      if (bildschirm === P) bibliothekOeffnen();
     } catch (fehler) {
       melden(fehler.message);
     }
@@ -1332,17 +1560,14 @@ const Partitur = (() => {
     if (!e || !e.musicxml) return false;
     await verovioLaden();
     oeffnen({ musicxml: e.musicxml, takte: e.takte, bilder: e.bilder || [], meta: e.meta, quelle: e.quelle,
-              bestaetigt: e.bestaetigt });
-    P.anzeige = e.anzeige || P.anzeige;
+              bestaetigt: e.bestaetigt, anzeige: e.anzeige });
     P.geaendert = !!e.geaendert;
     P.handarbeit = !!e.handarbeit;
-    zeichnen();
     return true;
   }
 
   async function zurueck() {
-    spieler.stoppen();
-    $("#knopf-abspielen").textContent = "▶ Abspielen";
+    abspielStopp();
     if ($("#dialog-takt").open) $("#dialog-takt").close();
     if (bildschirm !== P) {                           // Warteseite: P ist noch das vorige Stück
       if (bildschirm && bildschirm.stueck) bibliothekOeffnen();
@@ -1350,7 +1575,8 @@ const Partitur = (() => {
       return;
     }
     if (P.quelle && P.quelle.art === "bibliothek" && !P.geaendert) { bibliothekOeffnen(); return; }
-    if (P.geaendert && P.doc && !(await fragen("Die Änderungen sind noch nicht in der Bibliothek gespeichert. Trotzdem zurück? (Sie bleiben auf diesem Gerät erhalten.)"))) return;
+    if (P.geaendert && P.doc && !(await fragen("Die Änderungen sind noch nicht in der Bibliothek gespeichert. Trotzdem zurück? (Sie bleiben auf diesem Gerät erhalten.)",
+                                                 "Zurück", "Hier bleiben"))) return;
     zumStart();
   }
 
@@ -1391,6 +1617,7 @@ const Partitur = (() => {
   function verbinden() {
     $("#knopf-erkennen").addEventListener("click", erkennen);
     $("#knopf-letzte").addEventListener("click", async () => {
+      if (P.doc) { stueckZeigen(); return; }        // noch im Speicher (vielleicht wird es gerade gespeichert)
       try { await wiederherstellen(); } catch (f) { melden(f.message); }
     });
     $("#knopf-bibliothek").addEventListener("click", bibliothekOeffnen);
@@ -1401,10 +1628,28 @@ const Partitur = (() => {
     // Nach einem Netzausfall von selbst weitermachen: wenn das Netz wieder da ist oder die App wieder nach vorn kommt
     const fortsetzen = () => { if (!document.hidden && lauf && lauf.unterbrochen) laufTreiben(lauf); };
     window.addEventListener("online", fortsetzen);
-    document.addEventListener("visibilitychange", fortsetzen);
+    document.addEventListener("visibilitychange", () => {
+      fortsetzen();
+      if (document.hidden || !spieler.laeuft) return;
+      bildschirmAnlassen();                         // die Freigabe endet, sobald die App in den Hintergrund geht
+      spieler.vorbereiten().catch(() => { /* der Stopp-Knopf hilft */ });
+    });
     $("#bibliothek-suche").addEventListener("input", bibliothekZeichnen);
     $("#partitur-noten").addEventListener("click", taktAusKlick);
-    $("#knopf-abspielen").addEventListener("click", abspielen);
+    $("#knopf-abspielen").addEventListener("click", () => abspielen());
+    const metronom = (an) => {
+      spieler.metronom = an;
+      gemerkt("metronom", an ? "1" : "0");
+      $("#dialog-menue [name=metronom]").checked = an;
+      $("#spiel-metronom").setAttribute("aria-pressed", String(an));
+    };
+    metronom(gemerkt("metronom") === "1");
+    $("#spiel-metronom").addEventListener("click", () => metronom(!spieler.metronom));
+    $("#dialog-menue [name=metronom]").addEventListener("change", (e) => metronom(e.target.checked));
+    $("#dialog-menue [name=vorzaehlen]").addEventListener("change", (e) => gemerkt("vorzaehlen", e.target.checked ? "1" : "0"));
+    $("#tempo-weniger").addEventListener("click", () => tempoSetzen(tempoLesen().jetzt - 4));
+    $("#tempo-mehr").addEventListener("click", () => tempoSetzen(tempoLesen().jetzt + 4));
+    $("#tempo-blatt").addEventListener("click", () => tempoSetzen(null));
     $("#knopf-transponieren").addEventListener("click", transponierenOeffnen);
     $("#dialog-transponieren").addEventListener("close", transponierenSchliessen);
     $("#knopf-partitur-pdf").addEventListener("click", pdfErstellen);
@@ -1414,18 +1659,21 @@ const Partitur = (() => {
     $("#knopf-pruefen-weiter").addEventListener("click", zumNaechsten);
     $("#knopf-partitur-menue").addEventListener("click", () => {
       $("#menue-loeschen").classList.toggle("versteckt", !(P.quelle && P.quelle.art === "bibliothek"));
-      $("#dialog-menue").querySelector("[name=tempo]").value = tempo;
-      $("#wert-tempo").textContent = tempo;
+      $("#dialog-menue [name=vorzaehlen]").checked = gemerkt("vorzaehlen") === "1";
+      tempoZeigen();
       $("#dialog-menue").showModal();
     });
-    $("#dialog-menue").querySelector("[name=tempo]").addEventListener("input", (e) => {
-      tempo = Number(e.target.value);
-      $("#wert-tempo").textContent = tempo;
+    $("#dialog-menue [name=tempo]").addEventListener("input", (e) => {          // beim Ziehen nur anzeigen …
+      P.anzeige.tempo = Number(e.target.value);
+      tempoZeigen();
     });
+    $("#dialog-menue [name=tempo]").addEventListener("change", (e) => tempoSetzen(Number(e.target.value)));      // … beim Loslassen gilt es
     $("#menue-musicxml").addEventListener("click", () => { $("#dialog-menue").close(); musicxmlTeilen(); });
     $("#menue-loeschen").addEventListener("click", () => { $("#dialog-menue").close(); loeschen(); });
-    $("#menue-groesser").addEventListener("click", () => { P.zoom = Math.min(80, P.zoom + 8); zeichnen(); });
-    $("#menue-kleiner").addEventListener("click", () => { P.zoom = Math.max(24, P.zoom - 8); zeichnen(); });
+    const groesse = (zoom) => { P.zoom = Math.min(80, Math.max(24, zoom)); gemerkt("notengroesse", P.zoom); zeichnen(); };
+    P.zoom = Math.min(80, Math.max(24, Number(gemerkt("notengroesse")) || P.zoom));
+    $("#menue-groesser").addEventListener("click", () => groesse(P.zoom + 8));
+    $("#menue-kleiner").addEventListener("click", () => groesse(P.zoom - 8));
     $("#server-testen").addEventListener("click", serverTesten);
     $("#server-adresse").addEventListener("change", serverFelderMerken);
     $("#server-kennwort").addEventListener("change", serverFelderMerken);
@@ -1445,5 +1693,5 @@ const Partitur = (() => {
   }
 
   return { verbinden, workerAntwort, workerAbbruch, wiederherstellen, einstellungenFuellen, serverFelderMerken,
-           letzteZeigen, laufLaden, _P: P, _abspielNoten: () => notenZumAbspielen().noten, _spieler: spieler };
+           letzteZeigen, laufLaden, _P: P, _abspielNoten: () => notenZumAbspielen().noten, _abspielDaten: notenZumAbspielen, _spieler: spieler };
 })();

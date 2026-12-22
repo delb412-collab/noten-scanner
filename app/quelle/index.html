@@ -123,6 +123,12 @@
       <span class="farbe unsicher"></span> unsicher gelesen · <span class="farbe korrigiert"></span> automatisch korrigiert</p>
   </main>
   <nav id="partitur-werkzeuge" class="werkzeuge">
+    <div id="spiel-leiste" class="spiel-leiste versteckt" role="group" aria-label="Wiedergabe">
+      <button id="tempo-weniger" type="button" class="knopf" aria-label="Langsamer">−</button>
+      <output id="spiel-tempo"></output>
+      <button id="tempo-mehr" type="button" class="knopf" aria-label="Schneller">+</button>
+      <button id="spiel-metronom" type="button" class="knopf" aria-pressed="false">Metronom</button>
+    </div>
     <button id="knopf-abspielen" class="knopf">▶ Abspielen</button>
     <button id="knopf-transponieren" class="knopf">Transponieren</button>
     <button id="knopf-partitur-pdf" class="knopf">PDF</button>
@@ -138,6 +144,7 @@
   </header>
   <main>
     <input id="bibliothek-suche" class="suche" type="search" placeholder="Suchen: Titel, Stimme, Komponist" autocomplete="off">
+    <p id="bibliothek-stand" class="klein" role="status"></p>
     <div id="bibliothek-liste" class="stueckliste"></div>
   </main>
 </div>
@@ -255,8 +262,8 @@
     <h2 id="text-titel">Texte im Takt</h2>
     <ul id="text-liste" class="textliste"></ul>
     <label class="feld"><span>Neuer Text oder Studierzeichen</span>
-      <input name="neu" type="text" maxlength="60" placeholder="z. B. Trio, rit., D.C. al Fine, A" autocomplete="off" autocapitalize="off" enterkeyhint="done"></label>
-    <p class="klein">Der Text steht über der gewählten Note. Ein einzelner Großbuchstabe oder eine Zahl wird als Studierzeichen eingerahmt.</p>
+      <input name="neu" type="text" maxlength="60" placeholder="z. B. Trio, rit., Tempo 96, A" autocomplete="off" autocapitalize="off" enterkeyhint="done"></label>
+    <p class="klein">Der Text steht über der gewählten Note. Ein einzelner Großbuchstabe oder eine Zahl wird als Studierzeichen eingerahmt, „Tempo 96“ wird zur Metronomangabe.</p>
     <div class="zeile">
       <button class="knopf" value="nein">Schließen</button>
       <button class="knopf haupt" value="ok">Hinzufügen</button>
@@ -324,8 +331,14 @@
 <dialog id="dialog-menue">
   <form method="dialog">
     <h2>Weitere Funktionen</h2>
-    <label class="feld"><span>Tempo beim Abspielen: ♩ = <output id="wert-tempo">100</output></span>
-      <input type="range" name="tempo" min="40" max="240" step="4" value="100"></label>
+    <fieldset>
+      <legend>Abspielen</legend>
+      <label class="feld"><span>Tempo: <output id="wert-tempo">♩ = 100</output></span>
+        <input type="range" name="tempo" min="30" max="240" step="1" value="100"></label>
+      <button id="tempo-blatt" type="button" class="knopf versteckt"></button>
+      <label class="schalter"><input type="checkbox" name="vorzaehlen"> <span>Einen Takt vorzählen</span></label>
+      <label class="schalter"><input type="checkbox" name="metronom"> <span>Metronom mitlaufen lassen</span></label>
+    </fieldset>
     <div class="zeile links">
       <button id="menue-kleiner" type="button" class="knopf">Noten kleiner</button>
       <button id="menue-groesser" type="button" class="knopf">Noten größer</button>
