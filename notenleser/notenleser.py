@@ -1886,7 +1886,7 @@ AM_TAKTENDE = ("fine", "dacapo", "dalsegno", "zurCoda")
 
 @_zugabe()
 def texte_einsetzen(wurzel):
-    """Was homr nicht liest, aber zum Spielen gebraucht wird: Vortrags- und Tempoangaben („Trio“, „dolce“),
+    """Was homr nicht liest, aber zum Spielen gebraucht wird: Vortrags- und Tempoangaben („Trio“, „♩ = 120“),
     eingerahmte Studierzeichen und alles, was die Reihenfolge bestimmt – „Fine“, „D.C. al Fine“, „D.S. al
     Coda“, Segno und Coda-Kopf. Die Texterkennung liest die ganze Seite einmal; die Zeichen findet die
     Bildprüfung an ihrer Form. Gewöhnliche Angaben kommen an die Note, bei der sie stehen. Sprungangaben
@@ -1934,6 +1934,30 @@ def texte_einsetzen(wurzel):
             ET.SubElement(d, "sound", {KLANG[art][0]: KLANG[art][1]})
         return d
 
+    def metronom(platz, a, takte, takt):
+        """„Allegro ♩ = 126“: Wort und Metronomangabe, dazu das Tempo fürs Abspielen. Ist die Note im Bild nicht
+        klar, steht da die Zählzeit der Taktart, und der Takt kommt zum Nachsehen."""
+        mm = a["metronom"]
+        wert, punkt = mm["wert"], mm["punkt"]
+        if not wert:
+            zeiten = [z for t in takte[:takte.index(takt) + 1] for z in t.findall("attributes/time")]
+            b, bt = (int(zeiten[-1].findtext("beats")), int(zeiten[-1].findtext("beat-type"))) if zeiten else (4, 4)
+            punkt = bt == 8 and b % 3 == 0
+            wert = "quarter" if punkt else {2: "half", 8: "eighth"}.get(bt, "quarter")
+        d = ET.Element("direction", placement=platz)
+        if a["text"]:
+            ET.SubElement(ET.SubElement(d, "direction-type"), "words", {"font-weight": "bold"}).text = a["text"]
+        m = ET.SubElement(ET.SubElement(d, "direction-type"), "metronome", {"parentheses": "yes"} if mm["klammer"] else {})
+        ET.SubElement(m, "beat-unit").text = wert
+        if punkt:
+            ET.SubElement(m, "beat-unit-dot")
+        ET.SubElement(m, "per-minute").text = str(mm["zahl"])
+        viertel = {"half": 2, "quarter": 1, "eighth": 0.5}[wert] * (1.5 if punkt else 1)
+        ET.SubElement(d, "sound", tempo=f"{mm['zahl'] * viertel:g}")
+        if not mm["wert"]:
+            d.append(ET.Comment(f" sicher: unsicher=Tempo: Note vor „= {mm['zahl']}“ im Bild nicht klar "))
+        return d
+
     def am_ende(takt, element):
         rechts = next((i for i, el in enumerate(takt) if el.tag == "barline" and el.get("location", "right") == "right"), len(takt))
         takt.insert(rechts, element)
@@ -1950,7 +1974,8 @@ def texte_einsetzen(wurzel):
         takt.insert(list(takt).index(ziel) if ziel is not None else len(takt), element)
 
     for teil in wurzel.iter("part"):
-        je_system = _einheiten_je_system(teil.findall("measure"), seite)
+        takte = teil.findall("measure")
+        je_system = _einheiten_je_system(takte, seite)
         if not je_system:
             continue
 
@@ -2009,6 +2034,11 @@ def texte_einsetzen(wurzel):
 
         for a in sorted(angaben, key=lambda a: a["abstand"]):   # das Nächste zur Zeile zuerst: so stapelt der Satz
             if not je_system.get(a["system"]):
+                continue
+            if a.get("metronom"):
+                einheit = darin(a["system"], a["x"] + 0.5 * ab)
+                bei_note(einheit, a["x"], metronom("above" if a["oben"] else "below", a, takte, einheit["erster"]))
+                gesetzt["Metronomangabe"] += 1
                 continue
             kind = ET.Element("words", {"font-weight": "bold"} if a["fett"] else {"font-style": "italic"})
             kind.text = a["text"]

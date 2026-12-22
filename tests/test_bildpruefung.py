@@ -454,3 +454,68 @@ def test_keine_falschen_gabeln():
     cv2.line(bild, (1200, SYSTEME[2] + 6 * AB), (1600, SYSTEME[2] + 6 * AB - 25), 0, 2)
     cv2.line(bild, (1200, SYSTEME[2] + 6 * AB + 2 * AB), (1600, SYSTEME[2] + 6 * AB + 2 * AB + 25), 0, 2)
     assert bp.gabeln_suchen(bp.Seite(bild)) == []
+
+
+def _metronomnote(bild, x, y, art="quarter", punkt=False, klammer=False, f=0.8):
+    """Kleine Note, wie sie in „♩ = 126“ steht: x ist der Hals, y die Mitte des Kopfs."""
+    achsen = (int(12 * f), int(9 * f))
+    cv2.ellipse(bild, (int(x - 10 * f), y), achsen, -25, 0, 360, 0, 2 if art == "half" else -1)
+    cv2.line(bild, (x, y), (x, int(y - 62 * f)), 0, 2)
+    if art == "eighth":
+        pts = np.array([[x, y - 62 * f], [x + 5 * f, y - 48 * f], [x + 15 * f, y - 34 * f], [x + 12 * f, y - 16 * f]], np.int32)
+        cv2.polylines(bild, [pts], False, 0, 4)
+    if art == "16th":
+        for k in (62, 44):
+            cv2.line(bild, (x, int(y - k * f)), (int(x + 14 * f), int(y - (k - 10) * f)), 0, 3)
+    if punkt:
+        cv2.circle(bild, (int(x + 11 * f), y + 1), 4, 0, -1)
+    if klammer:                                              # klebt am Kopf, wie im Druck üblich
+        cv2.ellipse(bild, (int(x - 8 * f), int(y - 14 * f)), (int(16 * f), int(26 * f)), 0, 100, 250, 0, 2)
+
+
+def _gleich(bild, x, y, breite=20):
+    for dy in (-4, 4):
+        cv2.line(bild, (x, y + dy), (x + breite, y + dy), 0, 3)
+
+
+def _text(text, x0, x1, y):
+    return dict(x0=float(x0), x1=float(x1), y0=y - 18.0, y1=y + 18.0, text=text, sicher=0.99)
+
+
+def test_metronomangaben_gefunden(monkeypatch):
+    monkeypatch.setattr(bp, "_ocr_zeile", lambda bild: gelesen.pop(0))
+    bild = _seite()
+    y = [SYSTEME[0] - 60, SYSTEME[1] - 60, SYSTEME[2] - 60]
+    _metronomnote(bild, 130, y[0] + 12); _gleich(bild, 160, y[0])                                        # ♩ = 120
+    _metronomnote(bild, 640, y[0] + 12, "half", punkt=True); _gleich(bild, 680, y[0])                    # Walzer 𝅗𝅥. = 60
+    _metronomnote(bild, 300, y[1] + 12, "eighth"); _gleich(bild, 345, y[1])                              # Langsam ♪ = 88
+    _metronomnote(bild, 900, y[1] + 12, "quarter", klammer=True); _gleich(bild, 930, y[1])               # Trio (♩ = 96)
+    _metronomnote(bild, 300, y[2] + 12, "half"); _gleich(bild, 330, y[2])                                # Coda 𝅗𝅥 = 108
+    gelesen = ["Walzer", "Tri0 (", "= 1o8"]
+    texte = [_text("= 120", 158, 260, y[0]), _text("Walzer d. = 60", 480, 760, y[0]), _text("Langsam", 120, 270, y[1]), _text("= 88", 342, 440, y[1]),
+             _text("Trio (J= 96)", 790, 1040, y[1]), _text("Coda", 180, 270, y[2]), _text("dolce", 1200, 1300, y[2])]
+    cv2.putText(bild, "108", (365, y[2] + 12), cv2.FONT_HERSHEY_DUPLEX, 1.0, 0, 2)                       # die Zahl hat die Texterkennung übersehen
+    angaben = bp.angaben_lesen(bp.Seite(bild), texte)
+    funde = [(a["system"], a["text"], *a["metronom"].values()) for a in angaben if a["metronom"]]
+    assert sorted(funde) == [(0, "", "quarter", False, 120, False), (0, "Walzer", "half", True, 60, False),
+                             (1, "Langsam", "eighth", False, 88, False), (1, "Trio", "quarter", False, 96, True), (2, "", "half", False, 108, False)]
+    # Was zu einer Metronomangabe gehört, steht nicht noch einmal als Text da; ein Sprungwort bleibt für sich
+    assert sorted(a["text"] for a in angaben if not a["metronom"]) == ["Coda", "dolce"]
+    assert gelesen == []
+
+
+def test_metronomangabe_mit_unklarer_note_und_keine_falschen(monkeypatch):
+    monkeypatch.setattr(bp, "_ocr_zeile", lambda bild: "")
+    bild = _seite()
+    y0 = SYSTEME[0] - 60
+    _metronomnote(bild, 130, y0 + 12, "16th"); _gleich(bild, 170, y0)                                    # zwei Fähnchen: gibt es nicht
+    _gleich(bild, 700, y0)                                                                               # „Takt = 120“: keine Note davor
+    _metronomnote(bild, 1200, y0 + 12); _gleich(bild, 1230, y0)                                          # keine Zahl dahinter
+    _metronomnote(bild, 1500, y0 + 12)                                                                   # kein „=“
+    for x in (500, 900):                                                                                 # Striche und Noten in der Zeile
+        _note(bild, x, SYSTEME[1] + 2 * AB)
+        _gleich(bild, x + 30, SYSTEME[1] + AB + 10)
+    texte = [_text("= 120", 168, 270, y0), _text("Takt = 120", 600, 800, y0), _text("= 120", 1528, 1620, y0), _text("= 66", 528, 600, SYSTEME[1] + 30)]
+    angaben = bp.angaben_lesen(bp.Seite(bild), texte)
+    assert sorted((a["text"], a["metronom"]) for a in angaben) == [
+        ("", dict(wert="", punkt=False, zahl=120, klammer=False)), ("Takt (120)", None)]

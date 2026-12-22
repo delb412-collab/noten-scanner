@@ -402,3 +402,93 @@ def test_notenlage_nach_den_koepfen_im_bild():
     neu = [round(s.image_coordinates[0]) for s in ergebnis[1:]]
     assert all(abs(n - x) <= 3 for n, (_, x) in zip(neu, wahr)), neu
     assert any("2 Noten um mehr als einen Linienabstand" in z for z in nl.ZUSTAND["protokoll"]), nl.ZUSTAND["protokoll"]
+
+
+def _pdf_text(pdf):
+    import io
+    from pypdf import PdfReader
+    leser = PdfReader(io.BytesIO(pdf))
+    schriften = {str(f.get_object()["/BaseFont"]).split("+")[-1] for s in leser.pages for f in s["/Resources"].get("/Font", {}).values()}
+    return " ".join(s.extract_text() for s in leser.pages), schriften
+
+
+def test_pdf_bringt_seine_schriften_mit():
+    """Im PDF steht die Note der Metronomangabe (Schrift Leipzig) und Text in Liberation – egal, was auf dem Server liegt."""
+    import satz
+    assert satz.schriften_anmelden() == 5
+    xml = """<score-partwise version="4.0"><work><work-title>Böhmischer Traum</work-title></work><part-list><score-part id="P1">
+      <part-name>1. Trompete in B♭</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions>
+      <time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+      <direction placement="above"><direction-type><words font-weight="bold">Allegro </words></direction-type><direction-type><metronome>
+      <beat-unit>quarter</beat-unit><per-minute>126</per-minute></metronome></direction-type></direction>
+      <direction placement="below"><direction-type><words font-style="italic">wie ♩, in F♯</words></direction-type></direction>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+      </measure></part></score-partwise>"""
+    text, schriften = _pdf_text(satz.pdf_erzeugen(xml))
+    assert "= 126" in text and "Trompete in Bb" in text and "Böhmischer Traum" in text, text
+    assert "Leipzig" in schriften and any("LiberationSerif-Italic" in s for s in schriften), schriften
+    assert not any("DejaVu" in s for s in schriften), schriften
+
+
+def test_metronomangaben_vom_bild_in_die_noten():
+    """„Allegro ♩ = 126“, „(♩. = 66)“ und eine Angabe mit unklarer Note: Aus dem Bild wird eine echte Metronomangabe
+    samt Tempo fürs Abspielen; ist die Note nicht klar, gilt die Zählzeit und der Takt kommt zum Nachsehen."""
+    pytest.importorskip("homr")
+    pytest.importorskip("rapidocr")
+    cv2 = pytest.importorskip("cv2")
+    import bildpruefung as bp
+    import erkennung
+    import notenleser as nl
+    bild = _seite_mit_text()
+    cv2.rectangle(bild, (90, 590), (1990, 690), 255, -1)       # Platz über der ersten Zeile
+    cv2.rectangle(bild, (90, 1000), (1990, 1090), 255, -1)
+    cv2.rectangle(bild, (70, 1400), (1990, 1490), 255, -1)
+
+    def angabe(x, y, wort, zahl, punkt=False, unklar=False, klammer=False):
+        if wort:
+            cv2.putText(bild, wort, (x, y), cv2.FONT_HERSHEY_DUPLEX, 1.5, 0, 2, cv2.LINE_AA)
+            x += cv2.getTextSize(wort + " ", cv2.FONT_HERSHEY_DUPLEX, 1.5, 2)[0][0]
+        if klammer:
+            cv2.putText(bild, "(", (x, y), cv2.FONT_HERSHEY_DUPLEX, 1.5, 0, 2, cv2.LINE_AA)
+            x += 24
+        cv2.ellipse(bild, (x + 10, y - 4), (11, 8), -25, 0, 360, 0, -1)
+        cv2.line(bild, (x + 20, y - 6), (x + 20, y - 58), 0, 2)
+        if unklar:                                             # zwei Fähnchen: so eine Angabe gibt es nicht
+            for k in (58, 42):
+                cv2.line(bild, (x + 20, y - k), (x + 32, y - k + 8), 0, 3)
+        if punkt:
+            cv2.circle(bild, (x + 32, y - 3), 4, 0, -1)
+        x += 48
+        for dy in (-20, -11):
+            cv2.line(bild, (x, y + dy), (x + 20, y + dy), 0, 3)
+        cv2.putText(bild, str(zahl) + (")" if klammer else ""), (x + 34, y), cv2.FONT_HERSHEY_DUPLEX, 1.3, 0, 2, cv2.LINE_AA)
+    angabe(100, 670, "Allegro", 126)
+    angabe(1010, 1075, "Trio", 66, punkt=True, klammer=True)
+    angabe(560, 1475, "", 84, unklar=True)
+    seite = bp.Seite(bild)
+    texte = bp.texte_lesen(seite)
+    if bp.OCR_FEHLER:
+        pytest.skip("Texterkennung nicht verfügbar: " + bp.OCR_FEHLER)
+    takte = []
+    for nr in range(1, 13):
+        i, y0 = (nr - 1) % 4, ZEILEN[(nr - 1) // 4]
+        zeit = {1: "<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>",
+                9: "<attributes><time><beats>6</beats><beat-type>8</beat-type></time></attributes>"}.get(nr, "")
+        takte.append(f'<measure number="{nr}">{"<print new-system=" + chr(34) + "yes" + chr(34) + "/>" if nr > 1 and not i else ""}{zeit}<note><pitch><step>C</step><octave>5</octave></pitch>'
+                     f'<duration>{12 if nr > 8 else 16}</duration><voice>1</voice><type>whole</type><!-- imgpos: {(STRICHE[i] + STRICHE[i + 1]) // 2}, {y0 + 40} --></note></measure>')
+    wurzel = ET.fromstring('<score-partwise><part-list><score-part id="P1"><part-name/></score-part></part-list><part id="P1">'
+                           + "".join(takte) + "</part></score-partwise>", parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+    nl.ZUSTAND.update(protokoll=[], seite=seite, kopf={})
+    wurzel = nl.texte_einsetzen(wurzel)
+    gefunden = {}
+    for takt in wurzel.iter("measure"):
+        for d in takt.findall("direction"):
+            m = d.find("direction-type/metronome")
+            if m is not None:
+                gefunden[int(takt.get("number"))] = (d.findtext("direction-type/words"), m.findtext("beat-unit"), m.find("beat-unit-dot") is not None,
+                                                     m.findtext("per-minute"), m.get("parentheses"), d.find("sound").get("tempo"))
+    assert gefunden == {1: ("Allegro", "quarter", False, "126", None, "126"), 7: ("Trio", "quarter", True, "66", "yes", "99"),
+                        10: (None, "quarter", True, "84", None, "126")}, [t["text"] for t in texte]
+    bewertung = {t["nr"]: t for t in erkennung.takte_bewerten(wurzel, [])}
+    assert [nr for nr, t in bewertung.items() if t["status"] != "ok"] == [10]
+    assert bewertung[10]["gruende"] == ["Tempo: Note vor „= 84“ im Bild nicht klar"]

@@ -4,6 +4,7 @@
   - Faulenzer (Taktwiederholungszeichen), auch über einen Taktstrich (zwei Takte).
   - Wiederholungszeichen (dicker Taktstrich mit zwei Punkten) und Volta-Klammern mit ihrer Zahl.
   - Texte: Titel und Stimme im Kopf der Seite, Vortrags- und Tempoangaben, eingerahmte Studierzeichen.
+  - Metronomangaben („Allegro ♩ = 126“): Note am Bild (voll, hohl, punktiert, Fähnchen), Wort und Zahl als Text.
   - Gegenprobe Notenkopf: Gibt es an der Stelle einer Note wirklich einen Notenkopf?
 """
 import re, sys
@@ -30,6 +31,12 @@ def _ocr_holen():
     return _ocr
 
 
+def _ocr_aufruf(bild, suchen=True):
+    """Texterkennung auf ein Graubild. suchen=False: Das Bild ist schon genau eine Textzeile. Beide Schalter stehen
+    immer dabei – rapidocr behält sie sonst vom letzten Aufruf, und die nächste Seite bliebe ohne Text."""
+    return _ocr_holen()(cv2.cvtColor(bild, cv2.COLOR_GRAY2BGR), use_det=suchen, use_cls=suchen, use_rec=True)
+
+
 def _ocr_lesen(bild):
     """Text in einem kleinen Bildausschnitt lesen (rapidocr). Fehlt die Texterkennung oder schlägt
     sie fehl, kommt "" zurück – die Erkennung der Noten läuft dann ohne diese Zugabe weiter."""
@@ -37,12 +44,11 @@ def _ocr_lesen(bild):
     if OCR_FEHLER:
         return ""
     try:
-        _ocr_holen()
         h, w = bild.shape
         f = 72 / max(h, 1)
         gross = cv2.resize(bild, None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC)
         gross = cv2.copyMakeBorder(gross, 30, 30, 30, 30, cv2.BORDER_CONSTANT, value=255)
-        erg = _ocr(cv2.cvtColor(gross, cv2.COLOR_GRAY2BGR))
+        erg = _ocr_aufruf(gross)
         return " ".join(getattr(erg, "txts", None) or [])
     except Exception as fehler:
         OCR_FEHLER = f"{type(fehler).__name__}: {fehler}"
@@ -460,7 +466,7 @@ def texte_lesen(seite):
     if OCR_FEHLER:
         return seite._texte
     try:
-        erg = _ocr_holen()(cv2.cvtColor(seite.bild, cv2.COLOR_GRAY2BGR))
+        erg = _ocr_aufruf(seite.bild)
         boxen, worte, werte = getattr(erg, "boxes", None), getattr(erg, "txts", None), getattr(erg, "scores", None)
         if boxen is None or worte is None:
             return seite._texte
@@ -550,13 +556,179 @@ def instrument_aus_text(text):
     return "b"                                           # Trompete, Flügelhorn, Klarinette …
 
 
+def _metronom_note(seite, x1, y):
+    """Die Note einer Metronomangabe links vom „=“ (x1: dessen linker Rand, y: dessen Mitte): der lange, dünne Hals
+    dicht davor, links unten daran der Kopf (voll oder hohl), rechts oben vielleicht ein Fähnchen, dahinter ein Punkt.
+    Rückgabe {x0, y0, y1, wert, punkt} – wert "" heißt: Da steht eine Note, ihr Wert ist aber nicht klar – oder None."""
+    ab, m = seite.ab, seite.maske
+    links, oben = max(0, int(x1 - 4.4 * ab)), max(0, int(y - 3.6 * ab))
+    n, lab, st, mitte = cv2.connectedComponentsWithStats(m[oben:int(y + 1.7 * ab), links:int(x1 - 0.1 * ab)], connectivity=8)
+    for i in sorted(range(1, n), key=lambda i: -(st[i][0] + st[i][2])):  # von rechts: die nächste vor dem „=“
+        bx, by, b, h, _ = st[i]
+        if h < 1.5 * ab or x1 - links - (bx + b) > 2.5 * ab:
+            continue                                    # zu klein, oder bis zum „=“ wäre mehr Platz als für einen Punkt
+        z = np.pad((lab[by:by + h, bx:bx + b] == i).astype(np.uint8), 1)
+        # Hals: die Spalten, in denen die Tinte fast über die ganze Höhe durchläuft (im Foto steht er leicht schief)
+        lauf, laengste = np.zeros(b + 2, int), np.zeros(b + 2, int)
+        for zeile in cv2.dilate(z, np.ones((1, 3), np.uint8)):
+            lauf = (lauf + 1) * zeile
+            laengste = np.maximum(laengste, lauf)
+        hals = np.flatnonzero(laengste >= max(0.55 * h, 1.2 * ab))
+        if hals.size:                                   # eine Klammer davor hat auch ein gerades Stück: der letzte zählt
+            hals = hals[int(np.flatnonzero(np.diff(hals, prepend=-9) > 1)[-1]):]
+        if hals.size == 0 or hals[-1] - hals[0] > 0.35 * ab + 2:
+            continue
+        ha, hb = int(hals[0]) + 1, max(int(hals[0]) + 1, int(hals[-1]) - 1)
+        # Kopf: unten links am Hals. Seine Höhe steht in den Spalten dicht am Hals – weiter links klebt manchmal „(“.
+        unten = 1 + int(0.5 * h)
+        nah = np.flatnonzero(z[unten:, max(1, ha - int(0.25 * h)):max(2, ha - int(0.04 * h))].any(axis=1))
+        if nah.size == 0 or unten + nah[-1] < 0.85 * h:
+            continue                                    # da sitzt nichts: ein Buchstabe oder ein Strich
+        ka, kh = unten + int(nah[0]), int(nah[-1] - nah[0] + 1)
+        spalten = np.flatnonzero(z[ka:ka + kh, :hb + 1].any(axis=0))
+        kb = min(hb + 1 - int(spalten[0]), int(1.45 * kh), int(0.52 * h))
+        if not (0.16 * h <= kh <= 0.5 * h and kb >= 0.22 * h):
+            continue
+        kopf = z[ka:ka + kh, hb + 1 - kb:hb + 1]
+        # voll oder hohl: ein Loch im Kopf – oder, wenn sein Rand im Druck gerissen ist, nirgends dicke Tinte
+        kopf = np.pad(kopf, 1)
+        konturen, baum = cv2.findContours(kopf, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+        loch = 0.0
+        for kontur, eintrag in zip(konturen, baum[0]):
+            if eintrag[3] < 0:
+                continue
+            flaeche = cv2.contourArea(kontur) / (kh * kb)
+            loch = max(loch, flaeche)
+            if flaeche < 0.05:                          # ein weißer Fleck im Druck: zumalen
+                cv2.drawContours(kopf, [kontur], -1, 1, cv2.FILLED)
+        dick = float(cv2.distanceTransform(kopf, cv2.DIST_L2, 5).max()) / kh
+        kopfart = "half" if loch >= 0.05 or dick <= 0.27 else "quarter" if dick >= 0.33 and loch <= 0.03 else ""
+        # Fähnchen: Tinte rechts vom Hals, solange sie nicht nur ein Fleck ist
+        spalte = min(b + 1, hb + 1 + max(1, int(0.07 * h)))
+        kanten = np.diff(np.concatenate([[0], z[1:1 + int(0.7 * h), spalte], [0]]).astype(int))
+        fahnen = sum(1 for u, o in zip(np.flatnonzero(kanten == 1), np.flatnonzero(kanten == -1)) if o - u >= max(2, 0.03 * h))
+        wert = kopfart if fahnen == 0 else "eighth" if fahnen == 1 and kopfart == "quarter" else ""
+        kopf_mitte = by + ka - 1 + kh / 2
+        punkt = any(j != i and 0.16 * ab <= st[j][2] <= 0.7 * ab and 0.16 * ab <= st[j][3] <= 0.7 * ab
+                    and st[j][4] >= 0.55 * st[j][2] * st[j][3] and st[j][0] >= bx + hb - 1
+                    and abs(mitte[j][1] - kopf_mitte) <= max(0.5 * kh, 0.3 * ab) for j in range(1, n))
+        return dict(x0=links + bx + hb - kb, y0=oben + by, y1=oben + by + h, wert=wert, punkt=punkt)
+    return None
+
+
+def _ocr_zeile(bild):
+    """Eine Textzeile in einem engen Ausschnitt lesen: ohne die Suche nach Text (_ocr_lesen), nur das Lesen selbst."""
+    global OCR_FEHLER
+    if OCR_FEHLER or min(bild.shape) < 4:
+        return ""
+    try:
+        rand = max(3, bild.shape[0] // 8)
+        bild = cv2.copyMakeBorder(bild, rand, rand, 2 * rand, 2 * rand, cv2.BORDER_CONSTANT, value=255)
+        erg = _ocr_aufruf(bild, suchen=False)
+        return " ".join(getattr(erg, "txts", None) or [])
+    except Exception as fehler:
+        OCR_FEHLER = f"{type(fehler).__name__}: {fehler}"
+        return ""
+
+
+def _anfang_bis(text, stueck):
+    """Der Anfang von text, der stueck am ähnlichsten ist: „Tempo di Valse d. = 60“ und „Tempo !p Valse (“ (die
+    zweite Lesart nur des vorderen Stücks) ergeben „Tempo di Valse“."""
+    from difflib import SequenceMatcher
+    text = re.split(r"[=≈~二]", text)[0]
+    if not stueck.strip():
+        return re.sub(r"[\s(]+\S{0,2}\.?\s*$", "", text)
+    return max((text[:i] for i in range(len(text) + 1)), key=lambda t: (SequenceMatcher(None, t, stueck).ratio(), -len(t)))
+
+
+def metronome_suchen(seite, texte):
+    """Metronomangaben („♩ = 120“, „Allegro ♩. = 66“, „Moderato (♩ = 96)“). Die Texterkennung liest davon Wort und
+    Zahl, die Note aber nur als Buchstabensalat – deshalb geht die Suche vom „=“ aus (zwei kurze Striche
+    übereinander, außerhalb der Zeilen): rechts muss eine Zahl stehen, links eine Note.
+    Liste wie texte_lesen, text ist das Wort davor; dazu metronom {wert, punkt, zahl, klammer} und teile (die Texte,
+    die damit erledigt sind)."""
+    ab, m = seite.ab, seite.maske
+    n, _, st, mitte = cv2.connectedComponentsWithStats(m, connectivity=8)
+    b, h = st[:, 2], st[:, 3]
+    striche = np.flatnonzero((b >= 0.4 * ab) & (b <= 1.8 * ab) & (h >= 0.05 * ab) & (h <= 0.4 * ab) & (b >= 2.5 * h) & (st[:, 4] >= 0.6 * b * h))
+    links, rechts, hoehe = st[striche, 0], st[striche, 0] + st[striche, 2], mitte[striche, 1]
+    aus = []
+    for k in range(len(striche)):                       # auf schlechten Kopien sind das Tausende Linienstücke
+        gemeinsam = np.minimum(rechts, rechts[k]) - np.maximum(links, links[k])
+        gesamt = np.maximum(rechts, rechts[k]) - np.minimum(links, links[k])
+        darunter = hoehe - hoehe[k]
+        for j in np.flatnonzero((darunter >= 0.18 * ab) & (darunter <= 0.9 * ab) & (gemeinsam >= 0.75 * gesamt)):
+            x0, x1, y = int(min(links[k], links[j])), int(max(rechts[k], rechts[j])), float(hoehe[k] + hoehe[j]) / 2
+            if not seite.ausserhalb((x0 + x1) / 2, y):
+                continue
+            note = _metronom_note(seite, x0, y)
+            if note is None:
+                continue
+            zeile = [t for t in texte if t["y0"] - 0.3 * ab <= y <= t["y1"] + 0.3 * ab]
+            zahl, ende = _metronom_zahl(seite, x0, x1, y, zeile)
+            if not zahl:
+                continue
+            # Wort davor: der Text, der bis an die Note reicht. Schließt er sie ein („Marschtempo d = 108“), wird
+            # nur das Stück vor der Note noch einmal gelesen.
+            wort, klammer, anfang = "", ")" in ende["text"], note["x0"]
+            vorne = [t for t in zeile if t["x0"] < note["x0"] - 0.8 * ab and t["x1"] > note["x0"] - 2.5 * ab]
+            teile = [t for t in zeile if note["x0"] - 0.8 * ab <= t["x0"] and t["x1"] <= max(ende["x1"], x1) + 0.3 * ab]
+            if vorne:
+                v = min(vorne, key=lambda t: t["x0"])
+                text = v["text"]
+                if v["x1"] > note["x0"] + 0.3 * ab:
+                    a, b = max(0, int(v["y0"])), int(v["y1"]) + 1
+                    stueck = _ocr_zeile(seite.bild[a:b, max(0, int(v["x0"]) - 2):max(1, int(note["x0"]) - 1)])
+                    klammer = klammer or stueck.rstrip().endswith("(")
+                    text = _anfang_bis(text, stueck)
+                klammer = klammer or text.rstrip().endswith("(")
+                text = re.sub(r"\s+", " ", text).strip(" (=")
+                if _buchstaben(text) >= 3 and _ERLAUBT.match(text) and not sprung_art(text) and not _NICHT_MUSIK.search(text):
+                    wort, anfang = text, v["x0"]
+                    teile += [t for t in vorne if t["x0"] >= v["x0"]]
+                elif v["x1"] > note["x0"] + 0.3 * ab:
+                    teile.append(v)
+            if ende["teil"] is not None and not any(t is ende["teil"] for t in teile):
+                teile.append(ende["teil"])
+            aus.append(dict(x0=float(anfang), y0=float(min(note["y0"], ende["y0"])), x1=float(ende["x1"]), y1=float(max(note["y1"], ende["y1"])),
+                            text=wort, sicher=1.0, teile=teile,
+                            metronom=dict(wert=note["wert"], punkt=note["punkt"], zahl=zahl, klammer=klammer)))
+    return aus
+
+
+def _metronom_zahl(seite, x0, x1, y, zeile):
+    """Zahl hinter dem „=“ (x0..x1) einer Metronomangabe: aus den Texten der Zeile, sonst das Stück rechts davon noch
+    einmal lesen. Rückgabe (Zahl oder None, {x1, y0, y1, text, teil})."""
+    ab = seite.ab
+
+    def zahl_in(text):
+        z = re.match(r"\D{0,5}?(\d{2,3})(?!\d)", text)
+        return int(z[1]) if z and 30 <= int(z[1]) <= 300 else None
+    for t in sorted(zeile, key=lambda t: t["x0"]):
+        if t["x1"] < x1 + 0.8 * ab or t["x0"] > x1 + 1.6 * ab:
+            continue
+        rest = re.split(r"[=≈~二]", t["text"])[-1] if t["x0"] < x1 else t["text"].lstrip("=≈~二 ")
+        zahl = zahl_in(rest)
+        if zahl:
+            return zahl, dict(x1=t["x1"], y0=t["y0"], y1=t["y1"], text=rest, teil=t)
+    a, b = max(0, int(y - 1.3 * ab)), int(y + 1.3 * ab)
+    spalten = np.flatnonzero(seite.maske[a:b, int(x1) + 1:int(x1 + 7 * ab)].any(axis=0))
+    if spalten.size == 0:
+        return None, {}
+    luecke = np.flatnonzero(np.diff(spalten) > 1.1 * ab)  # bis zur ersten größeren Lücke
+    bis = int(spalten[luecke[0]] if luecke.size else spalten[-1]) + int(x1) + 2
+    text = _ocr_zeile(seite.bild[a:b, int(x1) + 1:bis + 2]).replace("O", "0").replace("o", "0").replace("l", "1").replace("I", "1")
+    return zahl_in(text), dict(x1=bis, y0=a, y1=b, text=text, teil=None)
+
+
 _DYNAMIK = re.compile(r"^[pmfrsz]+(?:[\s.]+[pmfrsz]+)*\.?$")
 
 
 def angaben_lesen(seite, texte=None):
     """Vortrags- und Tempoangaben über, unter und neben den Notenzeilen („Trio“, „dolce“, „D.C. al Fine“):
-    Liste {system, x, x1, y0, y1, oben, neben, text, fett, sprung, abstand (zur Zeile, in Linienabständen)}.
-    sprung sagt, was die Angabe fürs Abspielen bedeutet (siehe sprung_art). Nicht dabei: der Kopf der
+    Liste {system, x, x1, y0, y1, oben, neben, text, fett, sprung, abstand (zur Zeile, in Linienabständen), metronom}.
+    sprung sagt, was die Angabe fürs Abspielen bedeutet (siehe sprung_art); metronom {wert, punkt, zahl, klammer}
+    haben nur Metronomangaben (siehe metronome_suchen), sonst ist es None. Nicht dabei: der Kopf der
     Seite, die Fußzeile, Zahlen (Taktnummern, Pausenzahlen, Volten) und einzelne Buchstaben (die liest die
     Texterkennung auch aus Notenköpfen heraus)."""
     texte = texte_lesen(seite) if texte is None else texte
@@ -572,18 +744,22 @@ def angaben_lesen(seite, texte=None):
     kopfzeilen = {folge[0]} | {b for (a, b), l in zip(zip(folge, folge[1:]), luecken) if l > 1.5 * normal and l > 9 * ab}
     kopf = kopf_lesen(seite, texte)
     aus = []
-    for t in texte:
+    metronome = metronome_suchen(seite, texte)
+    erledigt = {id(t) for m_ in metronome for t in m_["teile"]}
+    for t in [t for t in texte if id(t) not in erledigt] + metronome:
+        metronom = t.get("metronom")
         text = re.sub(r"\s+", " ", t["text"]).strip()
         text = re.sub(r"^D\.?\s*([CS])\.?\s*a[l1I]\b\.?", lambda m_: f"D.{m_.group(1)}. al", text)   # „D.S.a1“
         sprung = sprung_art(text)
-        if (_buchstaben(text) < 3 and not sprung) or t["sicher"] < 0.85 or not _ERLAUBT.match(text.replace("≈", "=")):
-            continue
-        if _DYNAMIK.match(text):                        # „f mf“, „sfz“: Dynamik liest homr selbst
-            continue
-        if text in (kopf.get("stimme"), ) or (kopf.get("titel") and kopf["titel"].lower() in text.lower() and t["y1"] < _oberkante(seite)):
-            continue
-        if _NICHT_MUSIK.search(text) or _VON_NAME.search(text) or len(text) > 60:
-            continue                                    # Urheber-, Verlags- und Rechtevermerke
+        if not metronom:
+            if (_buchstaben(text) < 3 and not sprung) or t["sicher"] < 0.85 or not _ERLAUBT.match(text.replace("≈", "=")):
+                continue
+            if _DYNAMIK.match(text):                    # „f mf“, „sfz“: Dynamik liest homr selbst
+                continue
+            if text in (kopf.get("stimme"), ) or (kopf.get("titel") and kopf["titel"].lower() in text.lower() and t["y1"] < _oberkante(seite)):
+                continue
+            if _NICHT_MUSIK.search(text) or _VON_NAME.search(text) or len(text) > 60:
+                continue                                # Urheber-, Verlags- und Rechtevermerke
         cx, cy = (t["x0"] + t["x1"]) / 2, (t["y0"] + t["y1"]) / 2
         # nächstes System: Abstand zur obersten bzw. untersten Linie
         beste, drueber, neben = None, None, False
@@ -606,7 +782,7 @@ def angaben_lesen(seite, texte=None):
             continue
         # Tempo und Charakter („Trio“, „Scherzo“) stehen über ihrer Zeile – auch wenn die Zeile darüber näher
         # ist. Für „Fine“ und „D.C. …“ gilt das nicht: sie stehen oft unter dem Ende ihrer Zeile.
-        if text[:1].isupper() and not sprung and drueber is not None and drueber[0] <= 7.5 * ab:
+        if (metronom or text[:1].isupper() and not sprung) and drueber is not None and drueber[0] <= 7.5 * ab:
             beste = drueber
         abstand, k, ist_oben = beste
         if abstand > (7.5 if ist_oben else 6.0) * ab:
@@ -615,7 +791,7 @@ def angaben_lesen(seite, texte=None):
                 0 <= u["y0"] - t["y1"] < 3.5 * ab and u["x1"] - u["x0"] > 15 * ab and _buchstaben(u["text"]) >= 12 for u in texte):
             continue                                    # unter der letzten Zeile beginnt die Fußzeile: eine
                                                         # Überschrift („Anmerkung“) mit Fließtext direkt darunter
-        if ist_oben and not neben and k in kopfzeilen:
+        if ist_oben and not neben and k in kopfzeilen and not metronom:
             # Über einer Kopfzeile steht links das Tempo. Weiter rechts gehört fast alles zum Kopf (Untertitel,
             # Komponist) – außer was dicht über den Linien steht und Notentext-Größe hat („piu mosso“, „Solo“).
             # Ein Name am rechten Rand („Vorname Nachname“) bleibt auch dann draußen.
@@ -630,7 +806,7 @@ def angaben_lesen(seite, texte=None):
             text = text.rstrip(" .") + ("." if text.rstrip().endswith(".") and not text.rstrip().endswith(" .") else "")
         fett = ist_oben and text[:1].isupper()
         aus.append(dict(system=k, x=t["x0"], x1=t["x1"], y0=t["y0"], y1=t["y1"], oben=ist_oben, neben=neben, text=text,
-                        fett=fett, sprung=sprung, abstand=abstand / ab))
+                        fett=fett, sprung=sprung, abstand=abstand / ab, metronom=metronom))
     return aus
 
 

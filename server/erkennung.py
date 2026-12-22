@@ -171,6 +171,11 @@ def takte_bewerten(wurzel: ET.Element, seiten_masse: list[dict]) -> list[dict]:
                 gruende.append("Automatisch korrigiert: " + sicher["korrektur"])
                 if status == "ok":
                     status = "korrigiert"
+        for angabe in takt.findall("direction"):       # Metronomangabe, deren Note im Bild nicht klar ist
+            grund = _kommentare(angabe)[1].get("unsicher")
+            if grund:
+                gruende.append(grund)
+                status = "unsicher"
         # Taktlänge (Auftakt am Anfang und an Wiederholungen/Doppelstrichen ist erlaubt)
         if stimmen and not mehrtakt and not nur_ganzpause:
             neue_taktart = takt.find("attributes/time") is not None
