@@ -966,7 +966,7 @@ const NotenXML = (() => {
     text = String(text || "").replace(/\s+/g, " ").trim().slice(0, 60);
     let m = takt(doc, nr);
     if (!m || !text) return null;
-    if (dynamikLesen(text)) return dynamikSetzen(doc, nr, text, vorNote);
+    if (dynamikMitWort(text)) return dynamikSetzen(doc, nr, text, vorNote);
     const metronom = metronomLesen(text);
     if (metronom) {
       const z = zustandBei(doc, nr);
@@ -1013,20 +1013,38 @@ const NotenXML = (() => {
     return teile.length === 2 && teile.every(stufe) ? teile : null;
   }
 
-  function dynamikText(dyn) {
-    return Array.from(dyn.children).map((z) => {
-      if (z.tagName !== "other-dynamics") return z.tagName;
-      return /[a-zäöüù]/i.test(z.textContent) ? ` ${z.textContent} ` : z.textContent;      // „p dolce“, aber „p–f“
-    }).join("").replace(/\s+/g, " ").trim();
+  const DYNAMIK_WORT = /^(sempre|pi[uù]|meno|poco|a|molto|assai|ma|non|troppo|subito|sub\.?|dolce|cresc\.?|crescendo|decresc\.?|decrescendo|dim\.?|dimin\.?|diminuendo|espr\.?|espressivo|cantabile|leggiero|legg\.?|marc\.?|marcato|ten\.?|tenuto|stacc\.?|staccato|legato|sim\.?|simile)$/i;
+
+  /** Wie dynamikLesen, auch mit einem Wort daneben („sempre p“, „p cresc.“): { davor, folge, danach } oder null. */
+  function dynamikMitWort(text) {
+    const folge = dynamikLesen(text);
+    if (folge) return { davor: "", folge, danach: "" };
+    const worte = String(text || "").trim().split(/\s+/);
+    for (const [zeichen, davor, danach] of [[worte[0], [], worte.slice(1)], [worte[worte.length - 1], worte.slice(0, -1), []]]) {
+      const gelesen = dynamikLesen(zeichen);
+      if (gelesen && davor.concat(danach).every((w) => DYNAMIK_WORT.test(w))) return { davor: davor.join(" "), folge: gelesen, danach: danach.join(" ") };
+    }
+    return null;
   }
 
-  /** Lautstärken in einer Richtung oder an einer Note: [{ el, text }] (el = was beim Löschen verschwindet). */
+  /** Eine Lautstärke zerlegt: { text, laut, davor, danach } – text „sempre p“, laut nur die Zeichen („p“, „p–f“). */
+  function dynamikTeile(dyn) {
+    const teile = Array.from(dyn.children).map((z) => ({ text: z.tagName === "other-dynamics" ? z.textContent : z.tagName,
+                                                         wort: z.tagName === "other-dynamics" && /[a-zäöüù]/i.test(z.textContent) }));
+    const glatt = (l) => l.map((x) => (x.wort ? ` ${x.text} ` : x.text)).join("").replace(/\s+/g, " ").trim();
+    const erstes = teile.findIndex((x) => !x.wort);
+    return { text: glatt(teile), laut: glatt(teile.filter((x) => !x.wort)),
+             davor: glatt(teile.slice(0, Math.max(0, erstes))), danach: glatt(teile.slice(Math.max(0, erstes)).filter((x) => x.wort)) };
+  }
+
+  /** Lautstärken in einer Richtung oder an einer Note: [{ el, text, laut, davor, danach }] (el = was beim Löschen
+   *  verschwindet, übrige Angaben siehe dynamikTeile). */
   function dynamikIn(d) {
     const aus = [];
     const art = d.tagName === "direction" ? "direction-type" : d.tagName === "note" ? "notations" : "";
     for (const huelle of art ? kinder(d, art) : []) {
       for (const dyn of kinder(huelle, "dynamics")) {
-        aus.push({ el: art === "notations" ? dyn : kinder(d, art).length > 1 ? huelle : d, text: dynamikText(dyn) });
+        aus.push({ el: art === "notations" ? dyn : kinder(d, art).length > 1 ? huelle : d, ...dynamikTeile(dyn) });
       }
     }
     return aus;
@@ -1056,26 +1074,33 @@ const NotenXML = (() => {
     for (const l of dynamikBei(note)) l.el.remove();
   }
 
-  /** Lautstärke („mf“, „sfz“, „p-f“) an eine Note setzen (ohne Note: an den Taktanfang); was dort schon steht, wird
-   *  ersetzt. */
+  /** Lautstärke („mf“, „sfz“, „p-f“, „sempre p“) an eine Note setzen (ohne Note: an den Taktanfang); was dort schon
+   *  steht, wird ersetzt – ein Wort daneben bleibt („p cresc.“ mit „mf“ wird „mf cresc.“). */
   function dynamikSetzen(doc, nr, text, vorNote) {
     const m = takt(doc, nr);
-    const folge = dynamikLesen(text);
-    if (!m || !folge) return null;
+    const angabe = dynamikMitWort(text);
+    if (!m || !angabe) return null;
     const note = hauptnote(vorNote && vorNote.parentNode === m ? vorNote : kind(m, "note"));
-    if (note) dynamikEntfernen(note);
+    const alt = note ? dynamikBei(note) : [];
+    if (!angabe.davor && !angabe.danach) {
+      for (const seite of ["davor", "danach"]) angabe[seite] = alt.map((l) => l[seite]).filter(Boolean).join(" ");
+    }
+    for (const l of alt) l.el.remove();
     const d = doc.createElement("direction");
     d.setAttribute("placement", "below");
     const typ = doc.createElement("direction-type");
     const dyn = doc.createElement("dynamics");
-    folge.forEach((z, i) => {
-      if (i) {
-        const strich = doc.createElement("other-dynamics");
-        strich.textContent = "–";
-        dyn.appendChild(strich);
-      }
+    const sonst = (inhalt) => {
+      const el = doc.createElement("other-dynamics");
+      el.textContent = inhalt;
+      dyn.appendChild(el);
+    };
+    if (angabe.davor) sonst(angabe.davor + "\u00a0");
+    angabe.folge.forEach((z, i) => {
+      if (i) sonst("–");
       dyn.appendChild(doc.createElement(z));
     });
+    if (angabe.danach) sonst("\u00a0" + angabe.danach);
     typ.appendChild(dyn);
     d.appendChild(typ);
     m.insertBefore(d, textStelle(m, false, note));
@@ -1289,7 +1314,7 @@ const NotenXML = (() => {
       for (const m of alle.slice(b.start, b.ende + 1)) {
         let pos = 0, laenge = 0;
         const dynamik = (dyn, t) => {
-          const gelesen = dynamikLesen(dynamikText(dyn));
+          const gelesen = dynamikLesen(dynamikTeile(dyn).laut);
           if (gelesen && gelesen.length === 2) {
             const folge = gelesen.map((name) => DYNAMIK[name]);
             aus.push({ t, art: "stufe", stufe: folge[0], folge });

@@ -88,7 +88,8 @@ und ergänzt eigene Prüfungen:
   kleben) und einzeln gelesen. Enthält eine Lesart die andere („f“ in „mf“), zählt die längere, sonst das
   Bild; Fehlendes kommt nur dazu, wenn es sicher gelesen ist. Ein Wort daneben („sempre p“, „p cresc.“)
   steht im selben Zeichen, ebenso zwei Angaben vor derselben Note („ff p“) – der Notensatz druckte sie
-  sonst übereinander
+  sonst übereinander. Endet am Taktstrich eine Gabel, kommt das „ff“ rechtsbündig ans Taktende und das
+  „p“ an die nächste Note, wie im Druck
 - Offene Bindebögen (`boegen_richten`): homr liest jede Zeile für sich; ein Bogen über den
   Zeilenwechsel verliert sein Ende, und der Notensatz zieht ihn dann bis zur nächsten losen
   Marke über die halbe Seite. Ein offener Bogen wird so lang wie die geschlossenen Bögen an

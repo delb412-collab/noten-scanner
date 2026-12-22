@@ -893,7 +893,7 @@ const Partitur = (() => {
       liste.appendChild(li);
     });
     const note = gewaehlteNote();                         // gedrückt: was an der gewählten Note steht
-    const da = note ? NotenXML.dynamikBei(note).map((l) => l.text) : [];
+    const da = note ? NotenXML.dynamikBei(note).map((l) => l.laut) : [];
     for (const k of document.querySelectorAll("#text-dynamik button")) {
       const an = da.includes(k.dataset.dynamik);
       k.classList.toggle("an", an);
@@ -904,7 +904,7 @@ const Partitur = (() => {
   /** Wo eine Lautstärke gilt und was „p–f“ bedeutet. */
   function dynamikHinweis(t) {
     const wo = !t.note ? "am Taktende" : t.note === 1 ? "ab der 1. Note" : `ab der ${t.note}. Note`;
-    const folge = NotenXML.dynamikLesen(t.text);
+    const folge = NotenXML.dynamikLesen(t.laut);
     return folge && folge.length === 2 ? `${wo}: erst ${folge[0]}, bei der Wiederholung ${folge[1]}` : wo;
   }
 
@@ -950,12 +950,13 @@ const Partitur = (() => {
       k.addEventListener("click", () => {
         if (editorTakt === null) return;
         const note = gewaehlteNote();
-        const vorher = note ? NotenXML.dynamikBei(note).map((l) => l.text).join(" ") : "";
+        const da = note ? NotenXML.dynamikBei(note) : [];
+        const vorher = da.map((l) => l.text).join(" ");
         const zeichen = k.dataset.dynamik;
-        const weg = vorher === zeichen;
+        const weg = da.map((l) => l.laut).join(" ") === zeichen;
         textAendern(() => (weg ? NotenXML.dynamikEntfernen(note) : NotenXML.dynamikSetzen(P.doc, editorTakt, zeichen, note)));
         textListeZeichnen();
-        melden(weg ? `„${zeichen}“ gelöscht` : `„${zeichen}“ gesetzt${vorher ? ` (statt „${vorher}“)` : ""}`);
+        melden(weg ? `„${vorher}“ gelöscht` : `„${zeichen}“ gesetzt${vorher ? ` (statt „${vorher}“)` : ""}`);
       });
     }
     for (const k of document.querySelectorAll("#text-gabeln button")) {

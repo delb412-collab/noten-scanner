@@ -157,6 +157,22 @@ const pruefen = (ok, meldung) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  "
     await s.waitForFunction(() => Partitur._P.meta.titel === "Neues Stück" && document.querySelector("#partitur-noten svg"), null, { timeout: 30000 });
     z = await s.evaluate(() => Partitur._P.meta);
     pruefen(z.titel === "Neues Stück" && z.stimme === "", "Ohne Vorschlag bleibt es bei „Neues Stück“");
+    // ---------- 320 px breit (kleinstes iPhone, oder ein neueres mit vergrößerter Anzeige): Kein Fenster ist abgeschnitten ----------
+    const klein = await (await browser.newContext({ ...devices["iPhone SE"], serviceWorkers: "block" })).newPage();
+    await klein.route("**/worker.js*", (r) => r.fulfill({ contentType: "text/javascript", body: "" }));
+    await klein.goto(BASIS);
+    await klein.waitForFunction(() => typeof Partitur !== "undefined");
+    const fenster = await klein.evaluate(() => Array.from(document.querySelectorAll("dialog")).map((d) => {
+      d.showModal();
+      const rechts = d.getBoundingClientRect().right;
+      const raus = Array.from(d.querySelectorAll("*")).filter((x) => x.getBoundingClientRect().width && x.getBoundingClientRect().right > rechts + 0.5);
+      const aus = [d.id, d.scrollWidth <= d.clientWidth && !raus.length, raus.map((x) => x.id || x.name || x.className || x.tagName).join(",")];
+      d.close();
+      return aus;
+    }));
+    const breit = fenster.filter(([, passt]) => !passt);
+    pruefen((await klein.evaluate(() => innerWidth)) === 320 && fenster.length >= 8 && !breit.length,
+            `Alle ${fenster.length} Fenster passen auf 320 px` + (breit.length ? ": zu breit " + breit.map((x) => `${x[0]} (${x[2]})`).join("; ") : ""));
   } catch (fehler) {
     ergebnis.push("ABBRUCH: " + fehler.message.split("\n")[0]);
   } finally {

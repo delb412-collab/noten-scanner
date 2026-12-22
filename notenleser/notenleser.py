@@ -2758,41 +2758,66 @@ def dynamik_nach_bild(wurzel):
 
 
 def dynamik_ordnen(wurzel):
-    """Mehrere Lautstärken an derselben Stelle druckt der Notensatz übereinander: „ff“ am Ende einer Gabel und das „p“
-    der nächsten Note. Sie werden ein Zeichen vor dieser Note, nebeneinander wie auf dem Blatt („ff p“)."""
+    """Mehrere Lautstärken an derselben Stelle druckt der Notensatz übereinander. Endet am Taktstrich eine Gabel, steht
+    ihr „ff“ rechtsbündig am Taktende und das „p“ an der nächsten Note, wie im Druck. Sonst werden sie ein Zeichen vor
+    der Note, nebeneinander wie auf dem Blatt („ff p“)."""
     def lesbar(zeichen):
         return [(z.tag, z.text) for z in zeichen]
 
-    def zusammenfassen(gruppe):
+    def verbinden(angaben):
+        """Zeichen aller Angaben in die letzte, mit Abstand; die übrigen fallen weg."""
+        inhalt = []
+        for takt, d, zeichen in angaben:
+            if inhalt:
+                luecke = ET.Element("other-dynamics")
+                luecke.text = "\u2002"
+                inhalt.append(luecke)
+            inhalt += list(zeichen)
+            if zeichen is not angaben[-1][2]:
+                takt.remove(d)
+        angaben[-1][2][:] = inhalt
+
+    def zusammenfassen(gruppe, davor):
         je_system = {}
         for takt, d in gruppe:
             zeichen = d.find("direction-type/dynamics")
             if zeichen is not None and len(zeichen):
-                je_system.setdefault(d.findtext("staff"), []).append((takt, d, zeichen))
+                je_system.setdefault(d.findtext("staff") or "1", []).append((takt, d, zeichen))
         for angaben in je_system.values():
-            inhalt = []
-            for takt, d, zeichen in angaben:
-                neue = list(zeichen)
-                if not all(z in lesbar(inhalt) for z in lesbar(neue)):
-                    if inhalt:
-                        luecke = ET.Element("other-dynamics")
-                        luecke.text = "\u2002"
-                        inhalt.append(luecke)
-                    inhalt += neue
-                if zeichen is not angaben[-1][2]:
-                    takt.remove(d)
-            angaben[-1][2][:] = inhalt
+            verschieden = []
+            for angabe in reversed(angaben):               # dasselbe Zeichen zweimal: Es bleibt das an der Note
+                if any(all(z in lesbar(v[2]) for z in lesbar(angabe[2])) for v in verschieden):
+                    angabe[0].remove(angabe[1])
+                else:
+                    verschieden.insert(0, angabe)
+            if len(verschieden) < 2:
+                continue
+            enden = [(takt, d) for takt, d in gruppe if d.find("direction-type/wedge[@type='stop']") is not None]
+            if davor is None or not enden:
+                verbinden(verschieden)
+                continue
+            verbinden(verschieden[:-1])
+            takt, d, zeichen = verschieden[-2]
+            zeichen.set("halign", "right")
+            strich = next((i for i, el in enumerate(davor) if el.tag == "barline" and el.get("location", "right") == "right"), len(davor))
+            for alt, el in enden + [(takt, d)]:
+                if alt is not davor:                       # steht hinter dem Taktstrich: ans Taktende davor
+                    alt.remove(el)
+                    davor.insert(strich, el)
+                    strich += 1
 
     for teil in wurzel.iter("part"):
-        gruppe = []                                        # Angaben seit der letzten Note, auch über den Taktstrich
+        gruppe, davor = [], None                           # Angaben seit der letzten Note, auch über den Taktstrich
         for takt in teil.findall("measure"):
+            anfang = True
             for el in list(takt):
                 if el.tag == "direction":
                     gruppe.append((takt, el))
                 elif el.tag in ("note", "backup", "forward") and el.find("chord") is None:
-                    zusammenfassen(gruppe)
-                    gruppe = []
-        zusammenfassen(gruppe)
+                    zusammenfassen(gruppe, davor if anfang else None)
+                    gruppe, anfang = [], False
+            davor = takt
+        zusammenfassen(gruppe, None)
     return wurzel
 
 

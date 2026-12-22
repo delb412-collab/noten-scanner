@@ -397,6 +397,27 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
       gleich([0, 1, 0, 1, 2, 3, 4].map((b) => naechster(b)).map((l) => `${r2(l(0))}-${r2(l(3.999))}`),
              ["0.65-0.65", "0.65-0.65", "1.2-1.2", "1.2-1.2", "1.2-1.2", "1.2-1.4", "0.65-0.65"], "„p–f“: beim ersten Mal p, bei der Wiederholung und danach f; Gabel bis zum ff, dann p");
       gleich(N.texte(stueck([FFP + "@"]), 1).map((t) => t.text), ["ff p"], "zwei Lautstärken an einer Note in der Liste");
+      // dasselbe, wie der Server es schreibt: „ff“ rechtsbündig am Taktende, „p“ an der nächsten Note
+      const ENDE = stueck([DY("mf") + K("crescendo") + "@" + K("stop") + DY("ff").replace("<dynamics>", '<dynamics halign="right">'), DY("p") + K("diminuendo") + "@" + K("stop")]);
+      const pe = N.pegelAblauf(N.lautstaerkeAngaben(ENDE), [4, 4]);
+      gleich([[0, 0], [0, 2], [0, 3.999], [1, 0]].map(([b, z]) => r2(pe(b)(z))), [1, 1.2, 1.4, 0.65], "Gabel bis zum „ff“ am Taktende, danach p");
+      gleich(N.texte(ENDE, 1).map((t) => `${t.text}/${t.note}`), ["mf/1", "< Crescendo/undefined", "ff/0"], "das „ff“ steht in der Liste am Taktende");
+      // Ein Wort daneben („sempre p“, „p cresc.“) gehört zur Lautstärke
+      const WORT = `<direction><direction-type><dynamics><p/><other-dynamics>\u00a0cresc.</other-dynamics></dynamics></direction-type></direction>`;
+      const B = stueck([WORT + "@", "@", "@"]);
+      const teile = (nr) => N.dynamikBei(N.takt(B, nr).querySelector("note")).map((l) => [l.text, l.laut, l.davor, l.danach].join("|")).join(" / ");
+      const vorherB = teile(1);
+      N.dynamikSetzen(B, 1, "mf", N.takt(B, 1).querySelector("note"));
+      N.textEinfuegen(B, 2, "sempre  p", null);
+      N.textEinfuegen(B, 3, "poco f", null);
+      gleich([vorherB, teile(1), teile(2), teile(3)], ["p cresc.|p||cresc.", "mf cresc.|mf||cresc.", "sempre p|p|sempre|", "poco f|f|poco|"],
+             "Wort neben der Lautstärke: bleibt beim Ändern stehen, eingetippt wird beides ein Zeichen");
+      gleich(N.lautstaerkeAngaben(B).map((l) => l.map((e) => `${e.art}${e.stufe}`).join()), ["stufe1", "stufe0.65", "stufe1.2"], "gespielt wird die Lautstärke daneben");
+      N.dynamikSetzen(B, 1, "p–f", N.takt(B, 1).querySelector("note"));
+      gleich([teile(1), N.lautstaerkeAngaben(B)[0].map((e) => e.folge)], ["p–f cresc.|p–f||cresc.", [[0.65, 1.2]]], "„p–f“ mit Wort: erst p, dann f");
+      N.dynamikEntfernen(N.takt(B, 1).querySelector("note"));
+      const alsText = (t) => { const X = stueck(["@"]); N.textEinfuegen(X, 1, t, null); return X.querySelector("words, dynamics").tagName; };
+      gleich([teile(1), ...["a tempo", "Trio f", "dolce", "p 3", "f"].map(alsText)], ["", "words", "words", "words", "words", "dynamics"], "gewöhnlicher Text bleibt Text");
       }
       return pr;
     }, XML);

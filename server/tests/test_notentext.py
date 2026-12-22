@@ -488,6 +488,41 @@ def test_lautstaerken_vom_bild_an_die_noten():
     assert (folge[1], folge[2], folge[3], folge[7]) == ("mf|N|N|N|N", "f|N|N|N|N", "N|N|N|N", "ff\u2002p|N|N|N|N"), folge
 
 
+def test_lautstaerken_nebeneinander_statt_uebereinander():
+    """„ff“ am Ende einer Gabel und „p“ an der nächsten Note: Das „ff“ steht rechtsbündig am Taktende. Ohne Gabel oder
+    mitten im Takt werden beide ein Zeichen; dasselbe Zeichen zweimal bleibt einmal."""
+    pytest.importorskip("homr")
+    import notenleser as nl
+    laut = '<direction><direction-type><dynamics><{}/></dynamics></direction-type>{}</direction>'
+    keil = '<direction><direction-type><wedge type="{}" number="1"/></direction-type></direction>'
+    n = "<note><rest/><duration>1</duration></note>"
+    f, mf, ff, pp = (laut.format(z, "") for z in ("f", "mf", "ff", "pp"))
+    p1 = laut.format("p", "<staff>1</staff>")                                    # homr schreibt das System dazu
+    strich = '<barline location="right"><bar-style>light-heavy</bar-style></barline>'
+
+    def ordnen(*takte):
+        wurzel = ET.fromstring("<score-partwise><part id='P1'>" + "".join(f"<measure>{t}</measure>" for t in takte) + "</part></score-partwise>")
+        aus = []
+        for takt in nl.dynamik_ordnen(wurzel).iter("measure"):
+            teile = []
+            for el in takt:
+                zeichen, gabel = el.find("direction-type/dynamics"), el.find("direction-type/wedge")
+                if zeichen is not None:
+                    teile.append("".join(z.text if z.tag == "other-dynamics" else z.tag for z in zeichen) + ("»" if zeichen.get("halign") == "right" else ""))
+                else:
+                    teile.append({"crescendo": "<", "diminuendo": ">", "stop": "|"}[gabel.get("type")] if gabel is not None else el.tag[0].upper())
+            aus.append(" ".join(teile))
+        return aus
+    auf, ab_, ende = keil.format("crescendo"), keil.format("diminuendo"), keil.format("stop")
+    assert ordnen(auf + n + n + ende, ff + p1 + ab_ + n + n + ende) == ["< N N | ff»", "p > N N |"]
+    assert ordnen(auf + n + n + strich, ende + ff + p1 + n) == ["< N N | ff» B", "p N"]       # Gabel bis zur nächsten Note
+    assert ordnen(auf + n + n + ende + ff, p1 + n) == ["< N N | ff»", "p N"]
+    assert ordnen(n + n, f + auf + p1 + n + ende) == ["N N", "< f\u2002p N |"]                 # keine Gabel davor: zusammen
+    assert ordnen(auf + n + ende + mf + p1 + n) == ["< N | mf\u2002p N"]                      # mitten im Takt: zusammen
+    assert ordnen(n + ff, ff + n + mf + n + pp) == ["N", "ff N mf N pp"]                       # doppelt nur einmal
+    assert ordnen(auf + n + ende, ff + n) == ["< N |", "ff N"]                                 # der gewöhnliche Fall bleibt
+
+
 def test_gabel_faengt_an_der_note_mit_der_lautstaerke_an():
     """„mf <“ an derselben Note: Im Druck beginnt die Gabel erst hinter dem „mf“, gemeint ist sie ab dieser Note."""
     pytest.importorskip("homr")

@@ -67,14 +67,16 @@ main { max-width: 720px; margin: 0 auto; padding: 12px max(12px, env(safe-area-i
 .seite .leiste button:disabled { color: #c3c9d1; }
 
 .pdf { display: grid; gap: 10px; background: var(--karte); border-radius: 12px; padding: 14px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
-.feld { display: grid; gap: 4px; }
+.feld { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .feld input[type=text] { font: inherit; font-size: 17px; padding: 10px 12px; border-radius: 10px; border: 1px solid #cdd5df; }
 .feld input[type=range] { width: 100%; }
 #pdf-ergebnis { display: grid; gap: 8px; }
 
 dialog { border: 0; border-radius: 16px; padding: 0; width: min(92vw, 520px); max-height: 88vh; }
 dialog::backdrop { background: rgba(0,0,0,0.45); }
-dialog form { padding: 16px; display: grid; gap: 12px; }
+/* minmax(0, …): Eingabefelder bringen eine eigene Breite mit; auf 320 px (kleines iPhone, vergrößerte Anzeige)
+   würde das Fenster sonst breiter als der Bildschirm */
+dialog form { padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 dialog h2 { margin: 0; font-size: 20px; }
 fieldset { border: 1px solid #e1e5ea; border-radius: 10px; padding: 8px 12px; margin: 0; }
 legend { font-weight: 600; padding: 0 4px; }

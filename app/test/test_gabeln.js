@@ -144,6 +144,19 @@ const pruefen = (ok, meldung) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  "
     await s.click("#takt-rueckgaengig");
     await s.waitForTimeout(250);
     pruefen((await zeichen()) === 2, "„Rückgängig“ holt sie zurück");
+    await s.click("#takt-texte");                          // ein Wort daneben: „sempre p“
+    await s.waitForSelector("#dialog-text[open]");
+    await s.fill("#dialog-text [name=neu]", "sempre p");
+    await s.click("#dialog-text button[value=ok]");
+    await s.waitForTimeout(300);
+    l = await laut();
+    const m4 = await s.evaluate(() => document.querySelector("#partitur-noten").textContent);
+    await s.click("#takt-texte");
+    await s.waitForSelector("#dialog-text[open]");
+    const gedrueckt4 = await gedrueckt();
+    const m5 = await tippen("mf");
+    pruefen(l.slice(16).join() === "26,26,14,14" && /sempre/.test(m4) && gedrueckt4 === "p" && /„mf“ gesetzt \(statt „sempre p“\)/.test(m5) && /sempre mf/.test((await liste()).join()),
+            `„sempre p“ wird gespielt, gedruckt und behält sein Wort: ${JSON.stringify(l.slice(16))} / ${gedrueckt4} / ${m5} / ${await liste()}`);
   } catch (fehler) {
     ergebnis.push("ABBRUCH: " + fehler.message.split("\n")[0]);
   } finally {
