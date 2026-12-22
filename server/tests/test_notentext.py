@@ -2,6 +2,8 @@
 (Aufbereitung für den Notensatz) und der Titel-Vorschlag aus dem Kopf der Seite."""
 from __future__ import annotations
 
+import bisect
+import io
 import os
 import sys
 import types
@@ -415,8 +417,176 @@ def test_notenlage_nach_den_koepfen_im_bild():
     assert any("2 Noten um mehr als einen Linienabstand" in z for z in nl.ZUSTAND["protokoll"]), nl.ZUSTAND["protokoll"]
 
 
+def _laut(zeichen, x, y):
+    """Lautstärke, wie homr sie schreibt (mit Lage im Bild)."""
+    d = ET.fromstring(f'<direction placement="below"><direction-type><dynamics><{zeichen}/></dynamics></direction-type></direction>')
+    d.append(ET.Comment(f" imgpos: {x}, {y} "))
+    return d
+
+
+def _laut_folge(wurzel):
+    """Je Takt: N für eine Note, sonst die Lautstärke, wie sie gedruckt wird."""
+    folge = {}
+    for takt in wurzel.iter("measure"):
+        teile = ["N" if el.tag == "note" else "".join(z.text if z.tag == "other-dynamics" else z.tag for z in el.find("direction-type/dynamics"))
+                 for el in takt if el.tag == "note" or el.tag == "direction"]
+        folge[int(takt.get("number"))] = "|".join(teile)
+    return folge
+
+
+def test_lautstaerken_vom_bild_an_die_noten():
+    """homrs Lautstärken und die im Bild gefundenen werden abgeglichen: doppelt Gelesenes, „p–f“, Überlesenes, das Wort
+    daneben – und zwei Angaben vor derselben Note stehen nebeneinander statt übereinander."""
+    pytest.importorskip("homr")
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    import bildpruefung as bp
+    import notenleser as nl
+    bild = np.full((2000, 2000), 255, np.uint8)
+    for y0 in ZEILEN[:2]:
+        for k in range(5):
+            cv2.line(bild, (80, y0 + k * AB), (1920, y0 + k * AB), 0, 2)
+        for x in STRICHE:
+            cv2.line(bild, (x, y0), (x, y0 + 4 * AB), 0, 2)
+    unten = [y0 + 7 * AB for y0 in ZEILEN[:2]]
+
+    def aufbauen():
+        wurzel, lage = _viertel_takte()
+        takte = {int(t.get("number")): t for t in wurzel.iter("measure")}
+
+        def vor(nr, note, zeichen, versatz=0):
+            takt = takte[nr]
+            takt.insert(list(takt).index(takt.findall("note")[note - 1]), _laut(zeichen, lage[(nr, note)] + versatz, unten[(nr - 1) // 4]))
+        vor(1, 1, "mf")                                        # „mf“ zweimal gelesen
+        vor(1, 1, "f", 15)
+        vor(2, 1, "f", 40)                                     # von „p–f“ nur das „f“
+        vor(5, 1, "p", 60)                                     # „sempre p“
+        vor(7, 1, "ff", -70)                                   # „ff“ am Ende der Gabel in Takt 6, homr setzt es vor Takt 7
+        vor(7, 1, "p")
+        vor(8, 1, "fz")                                        # das Bild sagt „sfz“
+        return wurzel, lage
+
+    wurzel, lage = aufbauen()
+    seite = bp.Seite(bild)
+
+    def fund(nr, note, zeichen, sicher, davor="", breite=30):
+        x, z = lage[(nr, note)] - 10, (nr - 1) // 4
+        return dict(system=seite.system_bei(x, ZEILEN[z]), x=float(x), x1=float(x + breite), y=float(unten[z]), zeichen=zeichen,
+                    davor=davor, danach="", sicher=sicher)
+    seite._dynamik = [fund(1, 1, ["mf"], 0.99), fund(2, 1, ["p", "f"], 0.9, breite=70), fund(3, 2, ["p"], 0.9), fund(4, 1, ["f"], 0.8),
+                      fund(5, 1, ["p"], 0.95, davor="sempre", breite=90), fund(8, 1, ["sfz"], 0.8, breite=40)]
+    nl.ZUSTAND.update(protokoll=[], seite=seite, kopf={})
+    folge = _laut_folge(nl.dynamik_ordnen(nl.dynamik_nach_bild(wurzel)))
+    assert folge == {1: "mf|N|N|N|N", 2: "p–f|N|N|N|N", 3: "N|p|N|N|N",           # überlesenes „p“ kommt dazu
+                     4: "N|N|N|N",                                                # zu unsicher
+                     5: "sempre\u00a0p|N|N|N|N", 6: "N|N|N|N", 7: "ff\u2002p|N|N|N|N", 8: "sfz|N|N|N|N"}, folge
+    assert any("Lautstärken am Bild geprüft" in z for z in nl.ZUSTAND["protokoll"]), nl.ZUSTAND["protokoll"]
+    # Ohne Texterkennung bleibt, was homr gelesen hat – nur das Doppelte fällt weg
+    wurzel, _ = aufbauen()
+    seite._dynamik = []
+    folge = _laut_folge(nl.dynamik_ordnen(nl.dynamik_nach_bild(wurzel)))
+    assert (folge[1], folge[2], folge[3], folge[7]) == ("mf|N|N|N|N", "f|N|N|N|N", "N|N|N|N", "ff\u2002p|N|N|N|N"), folge
+
+
+def test_gabel_faengt_an_der_note_mit_der_lautstaerke_an():
+    """„mf <“ an derselben Note: Im Druck beginnt die Gabel erst hinter dem „mf“, gemeint ist sie ab dieser Note."""
+    pytest.importorskip("homr")
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    sys.path.insert(0, os.path.join(HIER, "..", "..", "tests"))
+    import test_bildpruefung as zeichnen
+    import bildpruefung as bp
+    import notenleser as nl
+    bild = np.full((2000, 2000), 255, np.uint8)
+    for y0 in ZEILEN[:2]:
+        for k in range(5):
+            cv2.line(bild, (80, y0 + k * AB), (1920, y0 + k * AB), 0, 2)
+        for x in STRICHE:
+            cv2.line(bild, (x, y0), (x, y0 + 4 * AB), 0, 2)
+    for mit, erwartet in ((True, "<NNNN|"), (False, "N<NNN|")):
+        wurzel, lage = _viertel_takte()
+        x, y = lage[(1, 1)], ZEILEN[0] + 7 * AB
+        blatt = bild.copy()
+        zeichnen._gabel(blatt, x + 45, STRICHE[1] - 15, y, crescendo=True)
+        seite = bp.Seite(blatt)
+        seite._dynamik = [dict(system=0, x=x - 12.0, x1=x + 32.0, y=float(y), zeichen=["mf"], davor="", danach="", sicher=0.99)] if mit else []
+        nl.ZUSTAND.update(protokoll=[], seite=seite, kopf={})
+        takt = nl.gabeln_einsetzen(wurzel).find("part/measure")
+        folge = "".join("N" if el.tag == "note" else {"crescendo": "<", "stop": "|"}[el.find("direction-type/wedge").get("type")] for el in takt)
+        assert folge == erwartet, (mit, folge)
+
+
+def test_notenlage_ausreisser_zwischen_die_nachbarn():
+    """homr legt vor allem Noten auf der Mittellinie manchmal Takte zu weit nach links. Die Reihenfolge – auch mit den
+    Pausen, deren Lage stimmt – zeigt, wohin sie gehören."""
+    pytest.importorskip("homr")
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    import bildpruefung as bp
+    import notenleser as nl
+    from homr.transformer.vocabulary import EncodedSymbol
+    assert nl._in_reihe([100, 200, 40, 400], 10) == ([100, 200, 300, 400], {2})
+    assert nl._in_reihe([100, 200, 300], 10) == ([100, 200, 300], set())
+    bild = np.full((1200, 1900), 255, np.uint8)
+    y0 = 700
+    for k in range(5):
+        cv2.line(bild, (50, y0 + k * AB), (1850, y0 + k * AB), 0, 2)
+    ton_y = {"E4": y0 + 4 * AB, "G4": y0 + 3 * AB, "B4": y0 + 2 * AB, "D5": y0 + AB, "F5": y0}
+    wahr = [("G4", 200), (None, 320), ("B4", 480), ("D5", 640), ("B4", 800), ("F5", 960), ("B4", 1120), ("E4", 1280), (None, 1440), ("B4", 1600)]
+    homr_x = [205, 322, 110, 634, 300, 1490, 830, 1262, 1441, 1100]
+    maske, stimme = np.zeros_like(bild), [EncodedSymbol("clef_G2")]
+    for (ton, x), hx in zip(wahr, homr_x):
+        s = EncodedSymbol("note_4", ton, "_") if ton else EncodedSymbol("rest_4")
+        s.image_coordinates = (float(hx), float(ton_y.get(ton, y0 + 2 * AB)))
+        stimme.append(s)
+        if ton:
+            cv2.ellipse(bild, (x, ton_y[ton]), (12, 9), -20, 0, 360, 0, -1)
+            cv2.ellipse(maske, (x, ton_y[ton]), (12, 9), -20, 0, 360, 1, -1)
+    nl.ZUSTAND.update(protokoll=[], seite=bp.Seite(bild), kopf_maske=maske, zu_eingabe=lambda p: p)
+    [ergebnis] = nl.notenlage_schaerfen([stimme], None)
+    neu = [round(s.image_coordinates[0]) for s in ergebnis[1:]]
+    assert all(abs(n - x) <= 3 for n, (_, x) in zip(neu, wahr)), neu
+
+
+def test_erfundene_note_am_leeren_zeilenende(monkeypatch):
+    """Laufen die Notenlinien hinter dem letzten Taktstrich leer weiter, liest homr dort manchmal eine ganze Note. Sie
+    fällt weg, samt dem „Taktstrich“ dahinter; steht dort etwas, bleibt alles."""
+    pytest.importorskip("homr")
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    import bildpruefung as bp
+    import notenleser as nl
+    from homr.transformer.vocabulary import EncodedSymbol
+    monkeypatch.setattr(nl, "_bildpos", lambda s: s.image_coordinates)
+    y0 = 700
+    bild = np.full((1200, 1000), 255, np.uint8)
+    for k in range(5):
+        cv2.line(bild, (50, y0 + k * AB), (950, y0 + k * AB), 0, 2)
+    for x in (50, 460, 880):
+        cv2.line(bild, (x, y0), (x, y0 + 4 * AB), 0, 2)
+
+    def lesen(letzte="note_1", taktstrich=True):
+        folge = [("clef_G2", None), ("note_2", 150), ("note_2", 300), ("barline", 460), ("note_2", 560), ("note_2", 720)]
+        folge += ([("barline", 880)] if taktstrich else []) + [("dynamic_ff", 900), (letzte, 905), ("barline", 948)]
+        symbole = []
+        for name, x in folge:
+            s = EncodedSymbol(name, "G4", "_") if name.startswith("note") else EncodedSymbol(name)
+            s.image_coordinates = (float(x), float(y0 + 3 * AB)) if x else None
+            symbole.append(s)
+        return symbole
+    ohne = ["clef_G2", "note_2", "note_2", "barline", "note_2", "note_2", "barline", "dynamic_ff"]
+    nl.ZUSTAND.update(protokoll=[], seite=bp.Seite(bild), kopf_maske=np.zeros_like(bild), zu_eingabe=lambda p: p)
+    assert [s.rhythm for s in nl.leeres_zeilenende(lesen())] == ohne
+    assert any("Am Zeilenende 1 Note entfernt" in z for z in nl.ZUSTAND["protokoll"]), nl.ZUSTAND["protokoll"]
+    # homr hat den echten Taktstrich überlesen: Der Strich dahinter bleibt als Taktstrich
+    assert [s.rhythm for s in nl.leeres_zeilenende(lesen("note_4", taktstrich=False))] == ohne[:6] + ["dynamic_ff", "barline"]
+    # Eine wirkliche Note hinter dem Strich bleibt
+    cv2.ellipse(bild, (910, y0 + 3 * AB), (12, 9), -20, 0, 360, 0, 2)
+    nl.ZUSTAND.update(protokoll=[], seite=bp.Seite(bild))
+    assert len(nl.leeres_zeilenende(lesen())) == len(lesen()) and not nl.ZUSTAND["protokoll"]
+
+
 def _pdf_text(pdf):
-    import io
     from pypdf import PdfReader
     leser = PdfReader(io.BytesIO(pdf))
     schriften = {str(f.get_object()["/BaseFont"]).split("+")[-1] for s in leser.pages for f in s["/Resources"].get("/Font", {}).values()}
@@ -439,6 +609,38 @@ def test_pdf_bringt_seine_schriften_mit():
     assert "= 126" in text and "Trompete in Bb" in text and "Böhmischer Traum" in text, text
     assert "Leipzig" in schriften and any("LiberationSerif-Italic" in s for s in schriften), schriften
     assert not any("DejaVu" in s for s in schriften), schriften
+
+
+def test_pdf_fuers_notenpult():
+    """Kein zweites Blatt für ein paar Takte, und jedes weitere Blatt sagt, wozu es gehört. Oben rechts der Komponist."""
+    import satz
+    import verovio
+    from pypdf import PdfReader
+
+    def noten(takte, stimme="1. Flügelhorn"):
+        takt = "".join(f"<note><pitch><step>{s}</step><octave>5</octave></pitch><duration>1</duration><type>eighth</type></note>" for s in "CDEFGFED")
+        return f"""<score-partwise version="4.0"><work><work-title>Böhmischer Traum</work-title></work><identification><creator type="composer">Norbert Gälle &amp; Co.</creator>
+          </identification><part-list><score-part id="P1"><part-name>{stimme}</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes>
+          <divisions>2</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>{takt}</measure>""" + "".join(
+              f'<measure number="{n}">{takt}</measure>' for n in range(2, takte + 1)) + "</part></score-partwise>"
+
+    def ohne_sparen(takte):
+        tk = verovio.toolkit()
+        tk.setOptions(satz.OPTIONEN)
+        tk.loadData(satz.fuer_verovio(noten(takte)))
+        return tk.getPageCount()
+    knapp = 20 + bisect.bisect_left(range(20, 120), 2, key=ohne_sparen)      # der erste Takt, der nicht mehr passt
+    for takte, seiten in ((knapp - 1, 1), (knapp, 1), (2 * knapp, 2)):
+        blaetter = [s.extract_text() for s in PdfReader(io.BytesIO(satz.pdf_erzeugen(noten(takte)))).pages]
+        assert len(blaetter) == seiten, (takte, len(blaetter))
+        assert "Böhmischer Traum" in blaetter[0] and "Norbert Gälle & Co." in blaetter[0] and "Seite" not in blaetter[0]
+        for k, text in enumerate(blaetter[1:], 2):
+            assert f"Böhmischer Traum · 1. Flügelhorn · Seite {k} von {seiten}" in text, text
+            assert "Norbert" not in text
+    # ohne Stimme hat der Komponist trotzdem eine eigene Zeile, und ohne beides bleibt der Kopf, wie er ist
+    ohne = satz._kopfangaben(satz.fuer_verovio(noten(1, stimme="")))
+    assert ohne == ("Böhmischer Traum", "", "Norbert Gälle & Co.")
+    assert satz._kopf_ergaenzen("<svg/>", 1, 1, ohne) == "<svg/>"
 
 
 def test_metronomangaben_vom_bild_in_die_noten():

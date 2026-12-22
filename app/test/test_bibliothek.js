@@ -50,7 +50,7 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
         if (sid && x.stand && x.stand !== srv.stuecke.get(sid).meta.geaendert) return json({ detail: "Das Stück hat inzwischen jemand anderes geändert" }, 409);
         const id = sid || "neu" + srv.posts.length;
         ablegen(id, x.titel, x.musicxml, x.stimme);
-        srv.stuecke.get(id).takte = x.takte;
+        Object.assign(srv.stuecke.get(id), { takte: x.takte }).meta.komponist = x.komponist;
         return json({ id, bilder: false, eintrag: srv.stuecke.get(id).meta });
       }
       if (url.pathname === "/api/papierkorb") return json(Array.from(srv.korb.values()).map((x) => ({ ...x.meta, geloescht: "2026-12-22 19:00:00" })));
@@ -176,6 +176,23 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
     await s.waitForFunction(() => Partitur._P.quelle.id && Partitur._P.quelle.id.startsWith("neu"), null, { timeout: 5000 });
     pruefen(srv.stuecke.size === 2 && !(await quelle()).geaendert, "inzwischen gelöscht: beim Speichern neu angelegt, nichts geht verloren");
 
+    // ---------- Komponist steht in den Noten; Rückgängig nach dem Speichern ----------
+    const posts = srv.posts.length;
+    await s.click("#knopf-speichern");
+    await s.fill("#dialog-speichern [name=komponist]", "Norbert Gälle");
+    await s.click("#dialog-speichern button[value=ok]");
+    for (let i = 0; i < 100 && srv.posts.length === posts; i++) await warte(50);
+    await s.waitForFunction(() => !Partitur._P.geaendert);
+    const vorher = await ton();
+    await s.evaluate(() => document.querySelector("#partitur-noten g.measure").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await s.click("#takt-rueckgaengig");
+    await s.evaluate(() => document.querySelector("#dialog-takt").close());
+    const komponist = await s.evaluate(() => { const c = Partitur._P.doc.querySelector("identification > creator[type=composer]"); return c && c.textContent; });
+    pruefen(srv.posts[posts].xml.includes('<creator type="composer">Norbert Gälle</creator>') && komponist === "Norbert Gälle", "Komponist steht in den gespeicherten Noten, auch nach „Rückgängig“");
+    pruefen((await ton()) !== vorher && (await quelle()).geaendert, "„Rückgängig“ nach dem Speichern gilt als ungespeicherte Änderung");
+    await speichern();
+    await s.waitForFunction(() => !Partitur._P.geaendert);
+
     // ---------- PDF: Das Teilen-Menü geht nur kurz nach einem Fingertipp auf ----------
     await s.evaluate(() => {
       window.geteilt = [];
@@ -266,7 +283,7 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
     await s.click("#knopf-speichern");
     const vorschlaege = await s.evaluate(() => ["titel", "stimme", "komponist"].map((f) => Array.from(document.querySelector(`#dialog-speichern [name=${f}]`).list.options).map((o) => o.value).join(", ")));
     await s.click("#dialog-speichern button[value=nein]");
-    pruefen(vorschlaege[0].includes("Alte Kameraden") && vorschlaege[0].includes("Fuchsgraben-Polka") && vorschlaege[1] === "1. Flügelhorn, 2. Flügelhorn, Flügelhorn, Tenorhorn, Tuba" && vorschlaege[2] === "Karel Vacek",
+    pruefen(vorschlaege[0].includes("Alte Kameraden") && vorschlaege[0].includes("Fuchsgraben-Polka") && vorschlaege[1] === "1. Flügelhorn, 2. Flügelhorn, Flügelhorn, Tenorhorn, Tuba" && vorschlaege[2] === "Karel Vacek, Norbert Gälle",
       `beim Speichern vorgeschlagen: ${vorschlaege.join(" / ")}`);
     await s.click("#partitur-zurueck");
     await bis((x) => x.offen === "bibliothek" && !x.stand && x.liste, "zurück");

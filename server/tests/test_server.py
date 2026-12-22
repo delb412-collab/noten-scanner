@@ -4,6 +4,7 @@ Taktbewertung, Seiten zusammenfügen, PDF. Die eigentliche Notenerkennung wird h
 from __future__ import annotations
 
 import importlib
+import io
 import json
 import os
 import sys
@@ -148,10 +149,13 @@ def test_takte_bewerten():
 
 def test_pdf(client):
     import erkennung
+    from pypdf import PdfReader
     xml = erkennung.aufraeumen(erkennung.zusammenfuegen([KLEINE_PARTITUR], "Test"))
     for intervall in ("", "P5", "-M2"):
         r = client.post("/api/pdf", headers=KOPF, json={"musicxml": xml, "transponieren": intervall, "dateiname": "Test"})
         assert r.status_code == 200 and r.content[:4] == b"%PDF"
+    for seite in PdfReader(io.BytesIO(r.content)).pages:
+        assert [round(float(x) / 72 * 25.4) for x in seite.mediabox[2:]] == [210, 297]      # A4: nichts wird abgeschnitten
     assert client.post("/api/pdf", headers=KOPF, json={"musicxml": xml, "transponieren": "rm -rf"}).status_code == 400
 
 

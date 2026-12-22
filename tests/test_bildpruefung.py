@@ -519,3 +519,80 @@ def test_metronomangabe_mit_unklarer_note_und_keine_falschen(monkeypatch):
     angaben = bp.angaben_lesen(bp.Seite(bild), texte)
     assert sorted((a["text"], a["metronom"]) for a in angaben) == [
         ("", dict(wert="", punkt=False, zahl=120, klammer=False)), ("Takt (120)", None)]
+
+
+def test_lautstaerke_im_text():
+    """Was als Lautstärke gilt: einzelne Zeichen, „p–f“ (erstes Mal leise, bei der Wiederholung laut), ein Wort davor
+    oder dahinter – aber keine gewöhnlichen Wörter, keine Studierzeichen und nicht zwei Angaben nebeneinander."""
+    for text, erwartet in {"mf": ("", ["mf"], ""), "p-f": ("", ["p", "f"], ""), "mf – ff": ("", ["mf", "ff"], ""),
+                           "p一f": ("", ["p", "f"], ""), "sempre p": ("sempre", ["p"], ""), "p subito": ("", ["p"], "subito"),
+                           "poco a poco f": ("poco a poco", ["f"], ""), " sfz,": ("", ["sfz"], "")}.items():
+        assert bp.lautstaerke_im_text(text) == erwartet, text
+    for text in ("ff p", "fmf", "dolce", "Fine", "F", "P", "pf", "f 3", "rit.", "a tempo", ""):
+        assert bp.lautstaerke_im_text(text) is None, text
+
+
+def _buchstabe(bild, x, y, zeichen):
+    """Schräger Strich als Ersatz für p, f, m oder den Bindestrich ab x, Oberkante y. Rückgabe: rechter Rand."""
+    if zeichen == "-":
+        cv2.line(bild, (x, y + 26), (x + 12, y + 26), 0, 3)
+        return x + 13
+    schraeg, hoch, dicke = {"p": (10, 44, 6), "f": (20, 44, 6), "m": (24, 20, 8)}[zeichen]
+    cv2.line(bild, (x + 4, y + 44 if zeichen != "m" else y + 38), (x + 4 + schraeg, y + (44 if zeichen != "m" else 38) - hoch), 0, dicke)
+    return x + 8 + schraeg
+
+
+def _wie_ocr(bild, mit_wert=False):
+    """Liest die Ersatzbuchstaben an ihrer Form wieder zurück."""
+    n, _, teile, _ = cv2.connectedComponentsWithStats((bild < 128).astype(np.uint8), connectivity=8)
+    text = "".join("-" if h < 8 else "p" if b < 21 else "f" if h > 35 else "m" for _, _, b, h, _ in sorted(map(tuple, teile[1:])))
+    return (text, 0.97) if mit_wert else text
+
+
+def test_lautstaerken_gefunden(monkeypatch):
+    bild = _seite()
+
+    def schreiben(x, y, text, luecke=5):
+        for z in text:
+            x = _buchstabe(bild, x, y, z) + (9 if z == "-" else luecke)
+        return x
+
+    tief = [y0 + 4 * AB + 50 for y0 in SYSTEME]
+    schreiben(100, tief[0], "mf")
+    schreiben(450, tief[0], "p-f", luecke=9)
+    x = schreiben(800, tief[0], "f") + 3                       # „f mf“ dicht nebeneinander: Ende einer Gabel, nächste Note
+    schreiben(x, tief[0], "mf")
+    cv2.ellipse(bild, (511, SYSTEME[1] + 2 * AB), (12, 8), -25, 0, 360, 0, 2)
+    cv2.line(bild, (500, SYSTEME[1] + 2 * AB), (500, tief[1] + 8), 0, 2)      # der Hals reicht bis an das „f“
+    schreiben(472, tief[1], "f")
+    _gabel(bild, 800, 1000, tief[1] + 22, crescendo=False)                    # das „p“ klebt am Ende der Gabel
+    schreiben(1001, tief[1], "p")
+    for x in (150, 220, 290):                                                  # tiefe Noten sind keine Lautstärken
+        _note(bild, x, SYSTEME[2] + 5 * AB)
+        cv2.line(bild, (x - 18, SYSTEME[2] + 5 * AB), (x + 18, SYSTEME[2] + 5 * AB), 0, 2)
+    schreiben(1100, tief[2], "mpfp")                                            # steht hier für „dolce“
+    monkeypatch.setattr(bp, "texte_lesen", lambda seite: [dict(text="dolce", x0=1095, x1=1240, y0=tief[2] - 5, y1=tief[2] + 50)])
+    monkeypatch.setattr(bp, "_ocr_zeile", _wie_ocr)
+    seite = bp.Seite(bild)
+    funde = sorted((round(float(seite.systeme[f["system"]][0]["verlauf"](1000))) // 100, f["x"], "–".join(f["zeichen"]))
+                   for f in bp.dynamik_suchen(seite))
+    assert [(z, t) for z, _, t in funde] == [(3, "mf"), (3, "p–f"), (3, "f"), (3, "mf"), (7, "f"), (7, "p")], funde
+    assert abs(funde[0][1] - 100) <= 6 and abs(funde[1][1] - 450) <= 6 and abs(funde[2][1] - 800) <= 6, funde
+
+
+def test_leeres_zeilenende():
+    """Notenlinien, die hinter dem letzten Taktstrich leer weiterlaufen – nicht: Strich am Ende, neue Tonart dahinter."""
+    bild = np.full((1500, 2000), 255, np.uint8)
+    for i, y0 in enumerate(SYSTEME):
+        for k in range(5):
+            cv2.line(bild, (80, y0 + k * AB), (1920, y0 + k * AB), 0, 2)
+        for x in (80, 660, 1240, 1840) + ((1920,) if i == 1 else ()):
+            cv2.line(bild, (x, y0), (x, y0 + 4 * AB), 0, 2)
+        for x in range(150, 1800, 97):
+            _note(bild, x, y0 + 3 * AB)
+        _buchstabe(bild, 1850, y0 + 4 * AB + 40, "f")          # darunter darf etwas stehen
+    cv2.line(bild, (1866, SYSTEME[2] + 5), (1866, SYSTEME[2] + 50), 0, 3)
+    cv2.circle(bild, (1872, SYSTEME[2] + 44), 7, 0, 3)
+    seite = bp.Seite(bild)
+    enden = {round(float(s[0]["verlauf"](1000))) // 100: bp.leeres_zeilenende(seite, k) for k, s in enumerate(seite.systeme)}
+    assert abs(enden[3] - 1841) <= 2 and enden[7] is None and enden[11] is None, enden

@@ -48,7 +48,13 @@ und ergänzt eigene Prüfungen:
   Ecken, leere Ränder, kein Nachbarkopf); dann bekommt sie die Kopfform `<notehead>x</notehead>`
 - Notenlage: Wo eine Note im Bild steht, weiß homr nur ungefähr (Aufmerksamkeit des Decoders). Je
   Zeile werden die Noten den Köpfen der Notenkopf-Maske zugeordnet; alle Prüfungen am Bild werden
-  dadurch genauer
+  dadurch genauer. Vor allem Noten auf der Mittellinie legt homr manchmal Takte zu weit nach links: Sie
+  kommen erst zwischen ihre Nachbarn (`_in_reihe`; Pausen liegen genau und zählen mit) und dann an den
+  nächsten Kopf. Auf sieben gesetzten Prüfseiten lagen bei homr 242 von 721 Noten mehr als einen
+  Linienabstand daneben, danach keine
+- Leeres Zeilenende (`leeres_zeilenende`): Laufen die Notenlinien hinter dem letzten Taktstrich leer
+  weiter, erfindet homr dort manchmal eine Note, und alle folgenden Takte verrutschen um einen. Wo Bild
+  und Notenkopf-Maske leer sind, fällt sie weg
 - Wiederholungszeichen und Volta-Klammern am Bild (`wiederholungen_suchen`, `volten_suchen`): homr
   schreibt den Wiederholungsanfang an den rechten Rand eines eigenen Takts (der Notensatz zeigt
   dann ein Wiederholungsende), übersieht Zeichen und nummeriert Volten falsch. Gesucht wird der
@@ -74,7 +80,15 @@ und ergänzt eigene Prüfungen:
   Segno in der Zeile und das heutige darüber werden an ihrer Form gefunden. Sie und Texte wie „Fine“,
   „D.C. al Fine“, „zur Coda“ bekommen ihre Bedeutung fürs Abspielen (`<sound>`)
 - Gabeln (`gabeln_suchen`): zwei dünne gerade Striche, die an einer Spitze zusammenlaufen, werden als
-  `<wedge>` von der ersten bis zur letzten Note darüber gesetzt
+  `<wedge>` von der ersten bis zur letzten Note darüber gesetzt. Steht davor „mf“, beginnt die Gabel an
+  der Note mit dem „mf“
+- Lautstärken (`dynamik_suchen`, `dynamik_nach_bild`, `dynamik_ordnen`): homr liest sie mit den Noten,
+  verliert aber von „p–f“ oft ein Zeichen, liest „mf“ manchmal als „mf“ und „f“ und übersieht manche.
+  Unter jeder Zeile werden deshalb die Zeichengruppen gesucht (ohne Gabeln und Notenhälse, die daran
+  kleben) und einzeln gelesen. Enthält eine Lesart die andere („f“ in „mf“), zählt die längere, sonst das
+  Bild; Fehlendes kommt nur dazu, wenn es sicher gelesen ist. Ein Wort daneben („sempre p“, „p cresc.“)
+  steht im selben Zeichen, ebenso zwei Angaben vor derselben Note („ff p“) – der Notensatz druckte sie
+  sonst übereinander
 - Offene Bindebögen (`boegen_richten`): homr liest jede Zeile für sich; ein Bogen über den
   Zeilenwechsel verliert sein Ende, und der Notensatz zieht ihn dann bis zur nächsten losen
   Marke über die halbe Seite. Ein offener Bogen wird so lang wie die geschlossenen Bögen an
@@ -115,10 +129,16 @@ nachgestelltes Handyfoto: Kreuzköpfe 240 von 240 und 236 von 240 (fünf Notensc
 Fehlfunde), Metronomangaben 60 von 60 (Leipzig, Bravura, Petaluma). Bei kleinerem oder beschädigtem
 Druck waren höchstens 3 von 60 Metronomangaben falsch, die übrigen richtig oder als unklar markiert.
 
+Lautstärken: 143 von 144 richtig und keine falsche dazu (homr allein 90) auf sieben gesetzten Seiten
+(Leipzig, Bravura, Petaluma, Gootville; fünf davon als nachgestelltes Handyfoto, 64 der 144 aus zwei
+Seiten voller Paare wie „p–f“ und „mf–ff“). Auf sechs Seiten ohne Lautstärken findet die Suche keine.
+Die Regeln sind an diesen Seiten entstanden, eine unabhängige Prüfseite fehlt.
+
 **Wichtig zur Einordnung:** Die Bild-Regeln für Artikulation, Wiederholungen, Volten, Texte und Bögen
 sind an diesen sechs Seiten entwickelt und an denselben Seiten gemessen. Eine unabhängige
 Prüfseite gibt es dafür nicht; auf anderen Notenschriften werden die Zahlen schlechter sein.
-Kreuzköpfe, Sprungzeichen, Gabeln und Metronomangaben sind an echten Seiten noch nicht ausgezählt.
+Kreuzköpfe, Sprungzeichen, Gabeln, Lautstärken und Metronomangaben sind an echten Seiten noch nicht
+ausgezählt.
 
 Wegen homr steht dieser Teil unter der **AGPL-3.0**.
 

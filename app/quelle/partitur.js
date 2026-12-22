@@ -460,8 +460,13 @@ const Partitur = (() => {
     P.rueckgaengig = [];
     P.geaendert = false;
     P.handarbeit = false;
-    NotenXML.titelSetzen(P.doc, P.meta.titel, P.meta.stimme);
+    kopfSetzen();
     stueckZeigen();
+  }
+
+  /** Titel, Stimme und Komponist in die Noten schreiben: Von dort kommen sie ins PDF und in andere Notenprogramme. */
+  function kopfSetzen() {
+    NotenXML.titelSetzen(P.doc, P.meta.titel, P.meta.stimme, P.meta.komponist);
   }
 
   function stueckZeigen() {
@@ -477,12 +482,19 @@ const Partitur = (() => {
   function anzeigeText() {
     const u = umschrift();
     const quelle = Instrumente.finden(P.meta.instrument);
-    let doc = NotenXML.fuerVerovio(P.doc);             // Kopie nur, wenn etwas anzupassen ist
+    const fremd = fuerWen();
+    let doc = NotenXML.fuerVerovio(P.doc, fremd && "für " + fremd);     // Kopie nur, wenn etwas anzupassen ist
     if (u.schluessel[0] !== quelle.schluessel[0] || u.schluessel[1] !== quelle.schluessel[1]) {
       if (doc === P.doc) doc = P.doc.cloneNode(true);
       NotenXML.schluesselSetzen(doc, u.schluessel[0], u.schluessel[1]);
     }
     return NotenXML.alsText(doc);
+  }
+
+  /** Umgeschrieben für ein anderes Instrument? Dann dessen Name („Es-Stimme“); er steht auch auf dem gedruckten Blatt. */
+  function fuerWen() {
+    const nach = P.anzeige.nach || P.meta.instrument;
+    return nach === P.meta.instrument ? "" : Instrumente.finden(nach).kurz;
   }
 
   function umschrift() {
@@ -517,6 +529,7 @@ const Partitur = (() => {
       pageWidth: Math.round(breite * 100 / P.zoom), pageHeight: 60000, scale: P.zoom, adjustPageHeight: true,
       breaks: "auto", footer: "none", header: "auto", svgViewBox: true, transpose: u.text,
       pageMarginLeft: 20, pageMarginRight: 20, pageMarginTop: 20, pageMarginBottom: 20,
+      defaultBottomMargin: 1.5,                        // sonst sitzt die Note von „♩ = 126“ auf der obersten Linie
       expandNever: true,                               // die Abspielfolge bestimmt NotenXML.ablauf
     });
     vrv.resetXmlIdSeed(1);                             // gleiche Noten, gleiche Kennungen: Beim Abspielen läuft die
@@ -718,7 +731,7 @@ const Partitur = (() => {
     if (!vrvTakt) return;
     vrvTakt.setOptions({ pageWidth: 2400, adjustPageHeight: true, adjustPageWidth: true, scale: 60, footer: "none",
                          header: "none", svgViewBox: true, transpose: umschrift().text, pageMarginTop: 10,
-                         pageMarginBottom: 10, pageMarginLeft: 10, pageMarginRight: 10 });
+                         pageMarginBottom: 10, pageMarginLeft: 10, pageMarginRight: 10, defaultBottomMargin: 1.5 });
     const pos = taktPosition(n);
     vrvTakt.select({ measureRange: `${pos}-${pos}` });
     vrvTakt.loadData(anzeigeText());
@@ -845,7 +858,9 @@ const Partitur = (() => {
       const wort = document.createElement("span");
       wort.textContent = t.text;
       if (t.zeichen) wort.className = "rahmen";
-      const hinweis = SPRUNG_BEDEUTUNG[t.sprung] || (t.gabel ? (t.bis && t.bis !== editorTakt ? `bis Takt ${t.bis}` : "in diesem Takt") : "");
+      if (t.dynamik) wort.className = "lautstaerke";
+      const hinweis = SPRUNG_BEDEUTUNG[t.sprung] || (t.gabel ? (t.bis && t.bis !== editorTakt ? `bis Takt ${t.bis}` : "in diesem Takt") : "")
+        || (t.dynamik ? dynamikHinweis(t) : "");
       if (hinweis) {
         const klein = document.createElement("small");
         klein.textContent = hinweis;
@@ -877,6 +892,27 @@ const Partitur = (() => {
       li.append(weg);
       liste.appendChild(li);
     });
+    const note = gewaehlteNote();                         // gedrückt: was an der gewählten Note steht
+    const da = note ? NotenXML.dynamikBei(note).map((l) => l.text) : [];
+    for (const k of document.querySelectorAll("#text-dynamik button")) {
+      const an = da.includes(k.dataset.dynamik);
+      k.classList.toggle("an", an);
+      k.setAttribute("aria-pressed", String(an));
+    }
+  }
+
+  /** Wo eine Lautstärke gilt und was „p–f“ bedeutet. */
+  function dynamikHinweis(t) {
+    const wo = !t.note ? "am Taktende" : t.note === 1 ? "ab der 1. Note" : `ab der ${t.note}. Note`;
+    const folge = NotenXML.dynamikLesen(t.text);
+    return folge && folge.length === 2 ? `${wo}: erst ${folge[0]}, bei der Wiederholung ${folge[1]}` : wo;
+  }
+
+  /** Das Element der Note, die im Takt-Editor gewählt ist. */
+  function gewaehlteNote() {
+    const m = editorTakt === null ? null : NotenXML.takt(P.doc, editorTakt);
+    const note = m && NotenXML.noten(m)[editorAuswahl];
+    return note ? note.el : null;
   }
 
   function texteOeffnen() {
@@ -893,9 +929,7 @@ const Partitur = (() => {
     const d = $("#dialog-text");
     const neu = d.querySelector("[name=neu]").value.trim();
     if (d.returnValue !== "ok" || !neu || editorTakt === null) return;
-    const m = NotenXML.takt(P.doc, editorTakt);
-    const note = m && NotenXML.noten(m)[editorAuswahl];
-    textAendern(() => NotenXML.textEinfuegen(P.doc, editorTakt, neu, note ? note.el : null));
+    textAendern(() => NotenXML.textEinfuegen(P.doc, editorTakt, neu, gewaehlteNote()));
     melden(NotenXML.istStudierzeichen(neu) ? `Studierzeichen ${neu} gesetzt` : `„${neu}“ eingetragen`);
   }
 
@@ -912,12 +946,22 @@ const Partitur = (() => {
         melden(`„${k.textContent.trim()}“ gesetzt`);
       });
     }
+    for (const k of document.querySelectorAll("#text-dynamik button")) {      // setzen, ersetzen; noch einmal: löschen
+      k.addEventListener("click", () => {
+        if (editorTakt === null) return;
+        const note = gewaehlteNote();
+        const vorher = note ? NotenXML.dynamikBei(note).map((l) => l.text).join(" ") : "";
+        const zeichen = k.dataset.dynamik;
+        const weg = vorher === zeichen;
+        textAendern(() => (weg ? NotenXML.dynamikEntfernen(note) : NotenXML.dynamikSetzen(P.doc, editorTakt, zeichen, note)));
+        textListeZeichnen();
+        melden(weg ? `„${zeichen}“ gelöscht` : `„${zeichen}“ gesetzt${vorher ? ` (statt „${vorher}“)` : ""}`);
+      });
+    }
     for (const k of document.querySelectorAll("#text-gabeln button")) {
       k.addEventListener("click", () => {
         if (editorTakt === null) return;
-        const m = NotenXML.takt(P.doc, editorTakt);
-        const note = m && NotenXML.noten(m)[editorAuswahl];
-        textAendern(() => NotenXML.gabelEinfuegen(P.doc, editorTakt, k.dataset.gabel, note ? note.el : null));
+        textAendern(() => NotenXML.gabelEinfuegen(P.doc, editorTakt, k.dataset.gabel, gewaehlteNote()));
         textListeZeichnen();
         melden(`${k.dataset.gabel === "crescendo" ? "Crescendo" : "Decrescendo"}-Gabel bis zum Taktende gesetzt`);
       });
@@ -965,6 +1009,8 @@ const Partitur = (() => {
         editorTakt = alt.takt;
         editorAuswahl = 0;
       }
+      kopfSetzen();                                     // der Titel kann inzwischen beim Speichern geändert worden sein
+      P.geaendert = P.handarbeit = true;
       zeichnen();
       editorZeichnen();
       merken();
@@ -1167,8 +1213,8 @@ const Partitur = (() => {
       if (zeichen) linear[i].noten = linear[i - 1].noten.map((x) => ({ ...x, id: zeichen.id || x.id }));
     }
     const folge = passend ? NotenXML.ablauf(P.doc, bloecke) : linear.map((_, i) => i);
-    // Lautstärke: Dynamik (p, mf, f …) und Gabeln, in der Reihenfolge des Notenbilds
-    const pegel = passend ? NotenXML.pegelVerlauf(NotenXML.lautstaerkeAngaben(P.doc, bloecke), linear.map((b) => b.laenge)) : null;
+    // Lautstärke: Dynamik (p, mf, f …) und Gabeln, in der Reihenfolge des Notenbilds; „p–f“ nach dem Durchgang
+    const pegel = passend ? NotenXML.pegelAblauf(NotenXML.lautstaerkeAngaben(P.doc, bloecke), linear.map((b) => b.laenge)) : null;
     const noten = [], schlaege = [], takteZeit = [];
     const gebunden = haltebogen();
     let zeit = 0;
@@ -1177,11 +1223,12 @@ const Partitur = (() => {
       const mass = tempo.mass[passend ? i : 0];
       const viertel = 60 / (tempo.jetzt * tempo.schlag.viertel * (passend ? tempo.faktoren[i] : 1));      // Sekunden
       const fehlt = mass.auftakt ? Math.max(0, mass.laenge - b.laenge) : 0;                              // vor dem Auftakt
+      const laut = pegel ? pegel(i) : null;
       takteZeit.push({ id: b.id, t: zeit, dauer: b.laenge * viertel, viertel, mass, fehlt });
       for (const { q, lang, davor, vorschlag, ...x } of b.noten) {
         const eintrag = { ...x, zeit: zeit + q * viertel, dauer: Math.max(0.05, lang * viertel) };
         if (gebunden.has(x.note)) eintrag.bindung = gebunden.get(x.note);
-        const f = pegel ? pegel(i, q) : 1;
+        const f = laut ? laut(q) : 1;
         if (Math.abs(f - 1) > 0.005) eintrag.lautstaerke = (eintrag.lautstaerke || 0.22) * f;
         if (vorschlag) vorziehen(eintrag, davor, noten);
         noten.push(eintrag);
@@ -1324,8 +1371,7 @@ const Partitur = (() => {
     try {
       await serverWecken((t) => { knopf.textContent = t.length > 30 ? "Server wird geweckt …" : t; }, undefined, false);
       const u = umschrift();
-      const zusatz = u.text ? Instrumente.finden(P.anzeige.nach).kurz : "";
-      const name = dateiName(zusatz);
+      const name = dateiName(fuerWen());
       const antwort = await anfrage("/api/pdf", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ musicxml: anzeigeText(), transponieren: u.text, dateiname: name }),
@@ -1383,7 +1429,7 @@ const Partitur = (() => {
     P.meta.stimme = d.querySelector("[name=stimme]").value.trim();
     P.meta.komponist = d.querySelector("[name=komponist]").value.trim();
     P.meta.instrument = d.querySelector("[name=instrument]").value;
-    NotenXML.titelSetzen(P.doc, P.meta.titel, P.meta.stimme);
+    kopfSetzen();
     $("#partitur-titel").textContent = P.meta.titel;
     speicherVorgang = speichern().finally(() => { speicherVorgang = null; });
   }

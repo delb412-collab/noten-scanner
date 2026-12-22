@@ -191,6 +191,18 @@ def _mehrtaktpause_mit_position(symbol, attributes):
 
 _mxg.build_measure_rest = _ganztaktpause_mit_position
 _mxg.build_multi_measure_rest = _mehrtaktpause_mit_position
+_dynamik_original = _mxg.build_dynamic
+
+
+def _dynamik_mit_position(symbol, takt):
+    """Wie homr, dazu die Lage im Bild (imgpos) wie bei den Noten: Damit findet dynamik_nach_bild die Stelle wieder."""
+    vorher = len(takt)
+    _dynamik_original(symbol, takt)
+    for richtung in list(takt)[vorher:]:
+        _bildposition_original(richtung, symbol)
+
+
+_mxg.build_dynamic = _dynamik_mit_position
 _predict_symbols_original = _hm.predict_symbols
 
 
@@ -872,6 +884,40 @@ def nachlauf_entfernen(symbole):
     return symbole[:ende]
 
 
+def leeres_zeilenende(symbole):
+    """Reichen die Notenlinien über den letzten Taktstrich hinaus und steht dort nichts (Satzprogramme ziehen sie so
+    weit, wenn noch ein „ff“ unter das Zeilenende muss), erfindet der Decoder da gern eine Note. Sie verschöbe alle
+    folgenden Takte um einen. Nur wo Bild und Kopfmaske beide leer sind, fällt sie weg."""
+    seite = ZUSTAND.get("seite")
+    if seite is None:
+        return symbole
+    import bildpruefung
+    weg = 0
+    while True:
+        i = max((i for i, x in enumerate(symbole) if x.rhythm.startswith(("note", "rest"))), default=None)
+        pos = _bildpos(symbole[i]) if i is not None else None
+        k = seite.system_bei(*pos) if pos else None
+        strich = bildpruefung.leeres_zeilenende(seite, k) if pos else None
+        if strich is None or pos[0] < strich - seite.ab:
+            break
+        if not weg:
+            kopf, ys = _kopfanteil(seite), seite.linien_bei(strich, pos[1])
+            mitte = (strich + seite.x_bereich(k)[1]) / 2
+            if kopf is None or max(kopf(mitte, y, 2.5) for y in np.arange(ys[0] - 4 * seite.ab, ys[4] + 4 * seite.ab, seite.ab / 2)) > 0.3:
+                break
+        a = i
+        while a >= 2 and symbole[a - 1].rhythm == "chord":
+            a -= 2
+        symbole = symbole[:a] + symbole[i + 1:]
+        weg += 1
+    if weg:
+        striche = [i for i, x in enumerate(symbole) if x.rhythm.startswith(TAKTSTRICHE)]
+        if len(striche) > 1 and not any(x.rhythm.startswith(("note", "rest")) for x in symbole[striche[-2]:]):
+            symbole = symbole[:striche[-1]] + symbole[striche[-1] + 1:]          # der „Taktstrich“ dahinter ist das Linienende
+        protokoll(f"Am Zeilenende {weg} Note{'n' if weg > 1 else ''} entfernt, wo im Bild nur Notenlinien stehen")
+    return symbole
+
+
 def einsame_pause_fuellen(symbole, config):
     """Zweistimmiger Takt (z. B. Stichnoten): Besteht eine Stimme nur aus einer Pause, während die
     andere den Takt füllt, ist es eine Ganztaktpause."""
@@ -1063,6 +1109,7 @@ def _neue_predict(self, image):
     if ZUSTAND.get("reparatur", True):
         cfg = self.decoder.config
         out = nachlauf_entfernen(out)
+        out = leeres_zeilenende(out)
         out = faulenzer_einsetzen(out, cfg)
         out = pausen_ohne_tonhoehe(out, cfg)
         out = mehrtaktpausen_bild(out, cfg)
@@ -1073,6 +1120,7 @@ def _neue_predict(self, image):
         out = pausen_ohne_tonhoehe(out, cfg)
         out = mehrtaktpausen_bild(out, cfg)
         out = zeile_reparieren(self.decoder, context, out, start_token, nonote_token)
+        out = leeres_zeilenende(out)
         out = ungueltige_ersetzen(out, cfg)
         out = faulenzer_einsetzen(out, cfg)
         out = pausen_ohne_tonhoehe(out, cfg)
@@ -1423,15 +1471,38 @@ def _kopfprofil(seite):
     return profil
 
 
+def _in_reihe(xs, ab, gewicht=None):
+    """Lagen einer Zeile von links nach rechts: Was nicht in die Reihe passt (homr legt vor allem Noten auf der
+    Mittellinie manchmal Takte zu weit nach links), kommt zwischen seine Nachbarn. gewicht = wie sehr einer Lage
+    zu trauen ist (1 = voll). Rückgabe: (Lagen, Ausreißer)."""
+    gewicht = gewicht or [1.0] * len(xs)
+    laenge, davor = [], []                                 # verlässlichste aufsteigende Folge, die hier endet
+    for i, x in enumerate(xs):
+        j = max((j for j in range(i) if xs[j] < x), key=lambda j: laenge[j], default=None)
+        laenge.append(gewicht[i] + (0 if j is None else laenge[j]))
+        davor.append(j)
+    fest = set()
+    i = max(range(len(xs)), key=lambda i: laenge[i], default=None)
+    while i is not None:
+        fest.add(i)
+        i = davor[i]
+    neu = list(xs)
+    for i in (i for i in range(len(xs)) if i not in fest):
+        a, b = max((j for j in fest if j < i), default=None), min((j for j in fest if j > i), default=None)
+        neu[i] = (xs[b] - 3 * ab * (b - i) if a is None else xs[a] + 3 * ab * (i - a) if b is None
+                  else xs[a] + (xs[b] - xs[a]) * (i - a) / (b - a))
+    return neu, {i for i in range(len(xs)) if i not in fest}
+
+
 @_zugabe()
 def notenlage_schaerfen(stimmen, bildpfad):
     """homr schätzt die Lage eines Zeichens im Bild aus der Aufmerksamkeit des Decoders: meist auf einen halben
-    Linienabstand genau, bei etwa jeder zehnten Note aber zwei und mehr Linienabstände daneben (dann landen
-    Texte, Gabeln und Prüfungen an der falschen Note). Das Segmentierungsnetz markiert die Notenköpfe dagegen
-    genau. Je Zeile werden die Noten der Reihe nach den markierten Köpfen auf ihrer Tonhöhe zugeordnet
-    (dynamische Programmierung: kurze Wege, volle Köpfe, die Reihenfolge bleibt); wo kein Kopf passt, bleibt
-    die alte Lage. Gemessen an gesetzten Seiten und Fotos: Noten mehr als einen Linienabstand daneben
-    19 -> 3 bzw. 29 -> 4 von 165, keine schlechter."""
+    Linienabstand genau, bei jeder dritten bis zehnten Note aber mehr als einen Linienabstand daneben, manchmal
+    ganze Takte (dann landen Texte, Gabeln und Prüfungen an der falschen Note). Das Segmentierungsnetz markiert die
+    Notenköpfe dagegen genau. Je Zeile werden die Noten der Reihe nach den markierten Köpfen auf ihrer Tonhöhe
+    zugeordnet (dynamische Programmierung: kurze Wege, volle Köpfe, die Reihenfolge bleibt, auch die mit den
+    Pausen); wo kein Kopf passt, bleibt die alte Lage. Gemessen an gesetzten Seiten und Fotos: Noten mehr als einen
+    Linienabstand daneben 242 -> 0 von 721."""
     import bildpruefung
     seite = ZUSTAND.get("seite")
     profil = _kopfprofil(seite) if seite is not None else None
@@ -1441,72 +1512,91 @@ def notenlage_schaerfen(stimmen, bildpfad):
     pruefer = bildpruefung.Kopfpruefer.__new__(bildpruefung.Kopfpruefer)
     pruefer.seite = seite
     FENSTER, SCHWELLE, WEG, BLEIBEN, ABSTAND = 10.0, 0.6, 0.1, 1.2, 0.5
+
+    def zuordnen(hoehen, lagen, vertrauen):
+        """hoehen: je Spalte die y-Lagen der Noten als Funktion von x (None = Pause). Rückgabe: (Lagen, Kopf gefunden?)"""
+        lagen, ausreisser = _in_reihe(lagen, ab, vertrauen)
+        kandidaten = []
+        for c, (hoehe, x0) in enumerate(zip(hoehen, lagen)):
+            if hoehe is None:                           # Pausen liegen bei homr genau: Sie halten die Reihenfolge fest
+                kandidaten.append([] if c in ausreisser else [(x0, 1.0)])
+                continue
+            xs, fuellung = None, None
+            for y in hoehe(x0):                         # Akkord: der am besten passende Kopf zählt
+                xx, ff = profil(y, x0 - FENSTER * ab, x0 + FENSTER * ab)
+                if xs is None or len(xx) != len(xs):
+                    xs, fuellung = xx, ff
+                else:
+                    fuellung = np.maximum(fuellung, ff)
+            k = []
+            if xs is not None and len(fuellung) > 2:
+                spitzen = np.flatnonzero((fuellung[1:-1] >= fuellung[:-2]) & (fuellung[1:-1] > fuellung[2:])
+                                         & (fuellung[1:-1] >= SCHWELLE)) + 1
+                k = [(float(xs[i]), float(fuellung[i])) for i in sorted(spitzen, key=lambda i: -fuellung[i])[:8]]
+            kandidaten.append(k)
+        # kürzester Weg: Kosten je Spalte, zuletzt belegter Kopf, Vorgänger
+        kosten, letzte, zurueck = [], [], []
+        for c, (x0, k) in enumerate(zip(lagen, kandidaten)):
+            ck, lk, zk = [], [], []
+            for x, f in k + [(None, None)]:
+                eigen = BLEIBEN if x is None else WEG * abs(x - x0) / ab + 3 * max(0.0, 0.9 - f) / 0.9
+                if c == 0:
+                    ck.append(eigen)
+                    lk.append(-1e18 if x is None else x)
+                    zk.append(-1)
+                    continue
+                bester, bj = 1e18, -1
+                for j, vorher in enumerate(kosten[-1]):
+                    if x is not None and letzte[-1][j] > x - ABSTAND * ab:
+                        continue
+                    if vorher + eigen < bester:
+                        bester, bj = vorher + eigen, j
+                ck.append(bester)
+                zk.append(bj)
+                lk.append(x if x is not None else (letzte[-1][bj] if bj >= 0 else -1e18))
+            kosten.append(ck)
+            letzte.append(lk)
+            zurueck.append(zk)
+        neu, gefunden = list(lagen), [False] * len(lagen)
+        j = int(np.argmin(kosten[-1]))
+        for c in range(len(lagen) - 1, -1, -1):
+            x, _ = (kandidaten[c] + [(None, None)])[j]
+            if x is not None:
+                neu[c], gefunden[c] = x, True
+            j = zurueck[c][j]
+        return neu, gefunden
+
     verschoben = weit = 0
     for stimme in stimmen:
         schl_je, zeile_von, hinweis = _zeilen_hinweise(stimme)
-        spalten = []                                    # je Zeile: Gruppen gleichzeitiger Noten mit Lage
+        spalten = {}                                    # je Zeile: Gruppen gleichzeitiger Noten mit Lage, Pausen einzeln
         for g in _gruppen(stimme):
+            g = [i for i in g if stimme[i].image_coordinates is not None]
             noten = [i for i in g if stimme[i].rhythm.startswith("note") and not _ist_vorschlag(stimme[i])
-                     and stimme[i].pitch not in (nonote, empty) and stimme[i].image_coordinates is not None]
-            if noten and zeile_von[noten[0]] in hinweis:
-                spalten.append(noten)
-        for zz in sorted(set(zeile_von[sp[0]] for sp in spalten)):
-            zeile = [sp for sp in spalten if zeile_von[sp[0]] == zz]
-            kandidaten, soll = [], []
-            for sp in zeile:
-                x0 = float(stimme[sp[0]].image_coordinates[0])
-                ys = [pruefer.soll_y(x0, hinweis[zz], stimme[i].pitch, schl_je[i]) for i in sp]
-                soll.append(ys)
-                xs, fuellung = None, None
-                for y in ys:                            # Akkord: der am besten passende Kopf zählt
-                    xx, ff = profil(y, x0 - FENSTER * ab, x0 + FENSTER * ab)
-                    if xs is None or len(xx) != len(xs):
-                        xs, fuellung = xx, ff
-                    else:
-                        fuellung = np.maximum(fuellung, ff)
-                k = []
-                if xs is not None and len(fuellung) > 2:
-                    spitzen = np.flatnonzero((fuellung[1:-1] >= fuellung[:-2]) & (fuellung[1:-1] > fuellung[2:])
-                                             & (fuellung[1:-1] >= SCHWELLE)) + 1
-                    k = [(float(xs[i]), float(fuellung[i])) for i in sorted(spitzen, key=lambda i: -fuellung[i])[:8]]
-                kandidaten.append(k)
-            # kürzester Weg: Kosten je Spalte, zuletzt belegter Kopf, Vorgänger
-            kosten, letzte, zurueck = [], [], []
-            for c, (sp, k) in enumerate(zip(zeile, kandidaten)):
-                x0 = float(stimme[sp[0]].image_coordinates[0])
-                ck, lk, zk = [], [], []
-                for x, f in k + [(None, None)]:
-                    eigen = BLEIBEN if x is None else WEG * abs(x - x0) / ab + 3 * max(0.0, 0.9 - f) / 0.9
-                    if c == 0:
-                        ck.append(eigen)
-                        lk.append(-1e18 if x is None else x)
-                        zk.append(-1)
-                        continue
-                    bester, bj = 1e18, -1
-                    for j, vorher in enumerate(kosten[-1]):
-                        if x is not None and letzte[-1][j] > x - ABSTAND * ab:
-                            continue
-                        if vorher + eigen < bester:
-                            bester, bj = vorher + eigen, j
-                    ck.append(bester)
-                    zk.append(bj)
-                    lk.append(x if x is not None else (letzte[-1][bj] if bj >= 0 else -1e18))
-                kosten.append(ck)
-                letzte.append(lk)
-                zurueck.append(zk)
-            if not kosten:
-                continue
-            j = int(np.argmin(kosten[-1]))
-            for c in range(len(zeile) - 1, -1, -1):
-                x, _ = (kandidaten[c] + [(None, None)])[j]
-                if x is not None:
-                    alt = float(stimme[zeile[c][0]].image_coordinates[0])
-                    for i, y in zip(zeile[c], soll[c]):
-                        stimme[i].image_coordinates = (x, float(y))
-                    if abs(x - alt) > 1.0 * ab:
-                        verschoben += 1
-                        weit += abs(x - alt) > 2.0 * ab
-                j = zurueck[c][j]
+                     and stimme[i].pitch not in (nonote, empty)]
+            pausen = [i for i in g if stimme[i].rhythm.startswith("rest")]
+            if (noten or pausen) and zeile_von[g[0]] in hinweis:
+                spalten.setdefault(zeile_von[g[0]], []).append((noten, noten or pausen))
+        for zz, zeile in sorted(spalten.items()):
+            hoehen = [(lambda x, noten=noten: [float(pruefer.soll_y(x, hinweis[zz], stimme[i].pitch, schl_je[i]))
+                                               for i in noten]) if noten else None for noten, _ in zeile]
+            alt = lagen = [float(stimme[g[0]].image_coordinates[0]) for _, g in zeile]
+            vertrauen = [0.4 if h and abs(h(x)[0] - seite.linien_bei(x, hinweis[zz])[2]) < 0.3 * ab else 1.0
+                         for h, x in zip(hoehen, lagen)]
+            gefunden = [False] * len(lagen)
+            for _ in range(3):                          # wer keinen Kopf gefunden hat, zählt im nächsten Durchgang weniger
+                davor = lagen
+                lagen, gefunden = zuordnen(hoehen, lagen, vertrauen)
+                if all(abs(a - b) <= ab for a, b in zip(davor, lagen)):
+                    break
+                vertrauen = [1.0 if g else 0.4 for g in gefunden]
+            for (noten, _), h, a, x, kopf in zip(zeile, hoehen, alt, lagen, gefunden):
+                if not noten or (x == a and not kopf):
+                    continue
+                for i, y in zip(noten, h(x)):
+                    stimme[i].image_coordinates = (x, y)
+                verschoben += abs(x - a) > 1.0 * ab
+                weit += abs(x - a) > 2.0 * ab
     if verschoben:
         protokoll(f"Notenlage am Bild nachgeschärft: {verschoben} Noten um mehr als einen Linienabstand"
                   f" (davon {weit} um mehr als zwei)")
@@ -2125,8 +2215,11 @@ def gabeln_einsetzen(wurzel):
             zeile_noten = noten(g["system"])
             if not zeile_noten:
                 continue
-            # Anfang: vor die erste Note ab dem linken Ende (die Kopfmitte liegt etwas rechts davon)
-            vorne = [(t, n) for x, t, n in zeile_noten if x >= g["x0"] - 1.0 * ab]
+            # Anfang: vor die erste Note ab dem linken Ende (die Kopfmitte liegt etwas rechts davon). Steht dort „mf“,
+            # fängt die Gabel im Druck erst dahinter an – gemeint ist sie ab der Note mit dem „mf“.
+            links = min([f["x"] for f in bildpruefung.dynamik_suchen(seite)
+                         if abs(f["y"] - g["y"]) < 1.5 * ab and -0.5 * ab <= g["x0"] - f["x1"] < 1.5 * ab] + [g["x0"]])
+            vorne = [(t, n) for x, t, n in zeile_noten if x >= links - 1.0 * ab]
             if not vorne:
                 continue
             start = vorne[0]
@@ -2541,9 +2634,166 @@ def als_musicxml(stimmen, titel="", leere_weg=True, bild=None):
         wurzel = wiederholungen_nach_bild(wurzel)
         wurzel = texte_einsetzen(wurzel)
         wurzel = gabeln_einsetzen(wurzel)
+        wurzel = dynamik_nach_bild(wurzel)
+    wurzel = dynamik_ordnen(wurzel)
     wurzel = vorzeichen_setzen(wurzel)
     wurzel = notenkoepfe_setzen(wurzel)
     return ET.tostring(wurzel, encoding="unicode", xml_declaration=True)
+
+
+@_zugabe()
+def dynamik_nach_bild(wurzel):
+    """homrs Lautstärken mit dem Bild vergleichen: „p–f“ wird ein Zeichen (homr liest oft nur eines davon), was homr
+    doppelt gelesen hat („mf“ und „f“ an derselben Stelle), kommt nur einmal, und was es überlesen hat, kommt dazu."""
+    seite = ZUSTAND.get("seite")
+    if seite is None:
+        return wurzel
+    import bildpruefung
+    ab = seite.ab
+    gelesen = []
+    for takt in wurzel.iter("measure"):
+        for d in takt.findall("direction"):
+            zeichen, pos = d.find("direction-type/dynamics"), bildpruefung._imgpos(d)
+            if zeichen is not None and pos is not None:
+                gelesen.append(dict(takt=takt, el=d, zeichen=zeichen, x=pos[0], y=pos[1]))
+    funde = bildpruefung.dynamik_suchen(seite)
+    zaehler = Counter()
+
+    def name(g):
+        return next((z.tag for z in g["zeichen"] if z.tag != "other-dynamics"), "")
+
+    def weg(g):
+        g["takt"].remove(g["el"])
+        gelesen.remove(g)
+
+    def abstand(g, f):
+        return abs(g["x"] - (f["x"] + f["x1"]) / 2)
+
+    for g in gelesen:                                      # jedes gelesene Zeichen gehört zum nächsten im Bild
+        nahe = [f for f in funde if f["x"] - ab <= g["x"] <= f["x1"] + ab and abs(g["y"] - f["y"]) <= 2 * ab]
+        g["fund"] = min(nahe, key=lambda f: abstand(g, f)) if nahe else None
+    neu = []
+    for f in funde:
+        eigene = sorted((g for g in gelesen if g["fund"] is f), key=lambda g: abstand(g, f))
+        wort = f["davor"] or f["danach"]
+        if len(f["zeichen"]) == 1 and eigene and not (wort and f["sicher"] >= bildpruefung.SICHER_LAUT):
+            z = f["zeichen"][0]
+            namen = sorted({name(g) for g in eigene} | {z}, key=len)
+            # Enthält eins das andere („f“ in „mf“), hat das kürzere etwas übersehen; sonst zählt das Bild
+            richtig = namen[-1] if all(n in namen[-1] for n in namen) else z
+            bleibt = next((g for g in eigene if name(g) == richtig), eigene[0])
+            if name(bleibt) != richtig:
+                for alt in [k for k in bleibt["zeichen"] if k.tag != "other-dynamics"]:
+                    bleibt["zeichen"].remove(alt)
+                bleibt["zeichen"].insert(0, ET.Element(richtig))
+                zaehler["berichtigt"] += 1
+            bleibt["x"] = f["x"]
+            for g in [g for g in eigene if g is not bleibt]:
+                weg(g)
+                zaehler["doppelt gelesene entfernt"] += 1
+        elif len(f["zeichen"]) == 2 and (f["sicher"] >= bildpruefung.SICHER_LAUT or any(name(g) in f["zeichen"] for g in eigene)):
+            for g in eigene:
+                weg(g)
+            neu.append(f)
+            zaehler["Paare („p–f“)"] += 1
+        elif f["sicher"] >= (0.85 if not eigene and not wort and f["zeichen"][0] in ("p", "f") else bildpruefung.SICHER_LAUT):
+            for g in eigene:
+                weg(g)
+            neu.append(f)
+            zaehler["mit Wort („p cresc.“)" if wort else "ergänzt"] += 1
+    for a in list(gelesen):                                # ohne Texterkennung: wenigstens das doppelt Gelesene
+        if a in gelesen:
+            for b in [b for b in gelesen if b is not a and abs(a["x"] - b["x"]) < 1.6 * ab and abs(a["y"] - b["y"]) < 1.6 * ab]:
+                if a in gelesen and (name(a) in name(b) or name(b) in name(a)):
+                    weg(a if len(name(a)) < len(name(b)) else b)
+                    zaehler["doppelt gelesene entfernt"] += 1
+    for teil in wurzel.iter("part"):
+        takte = teil.findall("measure")
+        je_system = _einheiten_je_system(takte, seite) if neu else None
+        if not je_system:
+            break
+        takt_nr = {id(t): i for i, t in enumerate(takte)}
+        for f in neu:
+            noten = []
+            for e in je_system.get(f["system"], []):
+                for takt in takte[takt_nr[id(e["erster"])]:takt_nr[id(e["letzter"])] + 1]:
+                    for el in takt:
+                        pos = bildpruefung._imgpos(el) if el.tag == "note" and el.find("chord") is None else None
+                        if pos is not None:
+                            noten.append((pos[0], takt, el))
+            if not noten:
+                continue
+            noten.sort(key=lambda v: v[0])
+            ziel = next((v for v in noten if v[0] >= f["x"] - 0.7 * ab), None)       # die Note, unter der sie beginnt
+            d = ET.Element("direction", placement="below")
+            dyn = ET.SubElement(ET.SubElement(d, "direction-type"), "dynamics")
+            if f["davor"]:
+                ET.SubElement(dyn, "other-dynamics").text = f["davor"] + "\u00a0"
+            for i, z in enumerate(f["zeichen"]):
+                if i:
+                    ET.SubElement(dyn, "other-dynamics").text = "–"
+                ET.SubElement(dyn, z)
+            if f["danach"]:
+                ET.SubElement(dyn, "other-dynamics").text = "\u00a0" + f["danach"]
+            if ziel is None:                                # hinter der letzten Note der Zeile
+                noten[-1][1].append(d)
+            else:
+                ziel[1].insert(list(ziel[1]).index(ziel[2]), d)
+            gelesen.append(dict(el=d, x=f["x"]))
+        break                                               # nur einmal (erste Stimme)
+    lage = {id(g["el"]): g["x"] for g in gelesen}
+    for takt in wurzel.iter("measure"):                     # an derselben Note in der Reihenfolge des Blatts („f mf“)
+        reihe = []
+        for el in list(takt) + [ET.Element("note")]:
+            if id(el) in lage:
+                reihe.append(el)
+            elif el.tag == "note" and reihe:
+                plaetze = [list(takt).index(e) for e in reihe]
+                for platz, e in zip(plaetze, sorted(reihe, key=lambda e: lage[id(e)])):
+                    takt[platz] = e
+                reihe = []
+    if zaehler:
+        protokoll("Lautstärken am Bild geprüft: " + ", ".join(f"{n}× {t}" for t, n in zaehler.items()))
+    return wurzel
+
+
+def dynamik_ordnen(wurzel):
+    """Mehrere Lautstärken an derselben Stelle druckt der Notensatz übereinander: „ff“ am Ende einer Gabel und das „p“
+    der nächsten Note. Sie werden ein Zeichen vor dieser Note, nebeneinander wie auf dem Blatt („ff p“)."""
+    def lesbar(zeichen):
+        return [(z.tag, z.text) for z in zeichen]
+
+    def zusammenfassen(gruppe):
+        je_system = {}
+        for takt, d in gruppe:
+            zeichen = d.find("direction-type/dynamics")
+            if zeichen is not None and len(zeichen):
+                je_system.setdefault(d.findtext("staff"), []).append((takt, d, zeichen))
+        for angaben in je_system.values():
+            inhalt = []
+            for takt, d, zeichen in angaben:
+                neue = list(zeichen)
+                if not all(z in lesbar(inhalt) for z in lesbar(neue)):
+                    if inhalt:
+                        luecke = ET.Element("other-dynamics")
+                        luecke.text = "\u2002"
+                        inhalt.append(luecke)
+                    inhalt += neue
+                if zeichen is not angaben[-1][2]:
+                    takt.remove(d)
+            angaben[-1][2][:] = inhalt
+
+    for teil in wurzel.iter("part"):
+        gruppe = []                                        # Angaben seit der letzten Note, auch über den Taktstrich
+        for takt in teil.findall("measure"):
+            for el in list(takt):
+                if el.tag == "direction":
+                    gruppe.append((takt, el))
+                elif el.tag in ("note", "backup", "forward") and el.find("chord") is None:
+                    zusammenfassen(gruppe)
+                    gruppe = []
+        zusammenfassen(gruppe)
+    return wurzel
 
 
 VORZEICHEN_NAME = {1: "sharp", -1: "flat", 0: "natural", 2: "double-sharp", -2: "flat-flat"}

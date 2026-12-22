@@ -237,6 +237,17 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
               N.fuerVerovio(A4) === A4],
              [true, "1. Trompete in B", "work-number", "no", null, null, true],
              "Anzeige-Kopie: Stimme als Untertitel, Beschriftung der Zeile aus; Original unverändert");
+      gleich([N.fuerVerovio(S, "für Es-Stimme").querySelector("work-number").textContent, N.fuerVerovio(ohneName, "für Es-Stimme").querySelector("work-number").textContent],
+             ["1. Trompete in B – für Es-Stimme", "für Es-Stimme"], "umgeschriebenes Blatt: sagt, für wen es ist");
+      // Komponist
+      const kopf = (d) => Array.from(d.documentElement.children).map((x) => x.tagName + (x.tagName === "identification" ? `(${Array.from(x.children).map((c) => c.tagName + ":" + c.textContent)})` : "")).join(" ");
+      N.titelSetzen(S, "Marsch", "Tuba", "Karel Vacek");
+      const mit = kopf(S);
+      N.titelSetzen(S, "Marsch", "Tuba", "K. Vacek & Co.");
+      const anders = kopf(S), wieder = kopf(N.laden(N.alsText(S)));
+      N.titelSetzen(S, "Marsch", "Tuba", "");
+      gleich([mit.startsWith("work identification(creator:Karel Vacek"), anders.startsWith("work identification(creator:K. Vacek & Co."), anders === wieder, /creator/.test(kopf(S))],
+             [true, true, true, false], "Komponist steht an der vorgesehenen Stelle, lässt sich ändern und entfernen");
       // Texte und Studierzeichen
       const wort = (t, art = "words") => `<direction placement="above"><direction-type><${art}>${t}</${art}></direction-type></direction>`;
       const X = N.laden(`<score-partwise><part-list><score-part id="P1"><part-name>T</part-name></score-part></part-list><part id="P1">
@@ -244,7 +255,7 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
 <measure number="2">${wort("B", "rehearsal")}${gp}</measure>
 <measure number="3"><direction><direction-type><dynamics><f/></dynamics></direction-type></direction>${gz("C", 5)}<note><chord/><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><type>whole</type><voice>1</voice></note></measure></part></score-partwise>`);
       gleich(N.texte(X, 2).map((t) => t.text + (t.zeichen ? "*" : "")), ["Lento", "B*"], "Texte einer Mehrtaktpause: alle Takte des Blocks, Studierzeichen erkannt");
-      gleich(N.texte(X, 3), [], "Lautstärke-Zeichen zählen nicht als Text");
+      gleich(N.texte(X, 3).map((t) => [t.text, t.dynamik, t.note]), [["f", true, 1]], "Lautstärke in der Liste, mit der Note, ab der sie gilt");
       const A3 = N.fuerVerovio(X);
       gleich([A3 !== X, Array.from(N.takt(A3, 1).children).map((k) => k.tagName).join(" "), N.takt(A3, 2).querySelector("direction") === null,
               N.takt(X, 2).querySelector("direction") !== null, N.fuerVerovio(A3) === A3],
@@ -261,6 +272,8 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
       N.textEinfuegen(X, 3, "12", null);
       gleich(Array.from(N.takt(X, 3).children).map((k) => k.tagName + (k.querySelector("words, rehearsal") ? ":" + k.querySelector("words, rehearsal").textContent : "")).join(" "),
              "direction direction:Trio direction:dolce direction:12 note note", "Text steht vor der Hauptnote, auch wenn ein Akkordton gewählt war");
+      N.textEntfernen(N.texte(X, 3)[0].el);
+      gleich(N.texte(X, 3).some((t) => t.dynamik), false, "Lautstärke gelöscht");
       gleich(N.texte(X, 3).map((t) => [t.text, t.zeichen, t.el.querySelector("words") ? t.el.querySelector("words").getAttribute("font-weight") || t.el.querySelector("words").getAttribute("font-style") : "Rahmen"].join("/")),
              ["Trio/false/bold", "dolce/false/italic", "12/true/Rahmen"], "großer Anfang fett, kleiner kursiv, Zahl als Studierzeichen");
       N.textEntfernen(N.texte(X, 3)[1].el);
@@ -356,6 +369,34 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
       gleich([pegel(0, 0), pegel(1, 0), pegel(1, 2), pegel(2, 0), pegel(2, 1), pegel(3, 0), pegel(3, 2)].map(r2),
              [0.65, 0.65, 0.93, 1.68, 1.2, 1.2, 1.06], "Lautstärke: p, Crescendo bis f, Akzent nur auf der Note, Decrescendo ohne Ziel ein Drittel leiser");
       gleich(N.pegelVerlauf(N.lautstaerkeAngaben(stueck(["@", "@"])), [4, 4])(1, 2), 1, "ohne Angaben: gleich laut");
+      // Lautstärke setzen
+      gleich(["mf", "sfz", "p-f", " mf – ff ", "p/f", "F", "pf", "fp-f", "p-f-p", "fine", ""].map((t) => (N.dynamikLesen(t) || ["–"]).join("+")),
+             ["mf", "sfz", "p+f", "mf+ff", "p+f", "–", "–", "–", "–", "–", "–"], "was als Lautstärke gilt (ein großes F ist ein Studierzeichen)");
+      const D = stueck(["@", "@", "@"]);
+      const m2 = N.takt(D, 2);
+      const zweite = m2.querySelector("note").cloneNode(true);
+      const vorschlag = N.laden(`<score-partwise><part><measure number="1"><note><grace/><pitch><step>B</step><octave>4</octave></pitch><type>eighth</type></note></measure></part></score-partwise>`).querySelector("note");
+      m2.append(m2.ownerDocument.importNode(vorschlag, true), zweite);
+      const reiheD = (nr) => Array.from(N.takt(D, nr).children).map((c) => c.tagName === "direction" ? c.querySelector("dynamics, words").textContent + Array.from(c.querySelectorAll("dynamics > *")).map((z) => z.tagName).join("+") : c.tagName + (c.querySelector("grace") ? "(Vorschlag)" : "")).join(" ");
+      N.dynamikSetzen(D, 2, "p", m2.querySelector("note"));
+      N.textEinfuegen(D, 2, "mf", zweite);
+      const erst = reiheD(2);
+      N.dynamikSetzen(D, 2, "p-f", m2.querySelectorAll("note")[1]);          // Vorschlag gewählt: gilt für die Note danach
+      gleich([erst, reiheD(2)], ["p note note(Vorschlag) mf note", "p note note(Vorschlag) –p+other-dynamics+f note"], "Lautstärke setzen (auch eingetippt); die alte an derselben Note wird ersetzt");
+      gleich([N.texte(D, 2).map((t) => `${t.text}/${t.note}`), N.dynamikBei(zweite).map((l) => l.text), N.beschriftung(N.noten(m2)[2]).zeichen], [["p/1", "p–f/2"], ["p–f"], "p–f"],
+             "Liste, Note und Notenleiste zeigen sie");
+      N.dynamikEntfernen(zweite);
+      gleich([reiheD(2), N.dynamikSetzen(D, 9, "p", null), N.dynamikSetzen(D, 1, "laut", null)], ["p note note(Vorschlag) note", null, null], "gelöscht wird nur die an dieser Note; unbekannter Takt und Text: nichts");
+      N.dynamikSetzen(D, 1, "ff", null);
+      gleich(reiheD(1), "attributes ff note", "ohne gewählte Note: Taktanfang, hinter den Taktangaben");
+      // „p–f“: erst p, bei der Wiederholung f – auch dahinter; „ff p“ nach einer Gabel: Gabel bis ff, dann p
+      const PF = `<direction><direction-type><dynamics><p/><other-dynamics>–</other-dynamics><f/></dynamics></direction-type></direction>`;
+      const FFP = `<direction><direction-type><dynamics><ff/><other-dynamics>\u2002</other-dynamics><p/></dynamics></direction-type></direction>`;
+      const W = N.lautstaerkeAngaben(stueck([PF + "@", "@", "@", K("crescendo") + "@" + K("stop"), FFP + "@"]));
+      const naechster = N.pegelAblauf(W, [4, 4, 4, 4, 4]);
+      gleich([0, 1, 0, 1, 2, 3, 4].map((b) => naechster(b)).map((l) => `${r2(l(0))}-${r2(l(3.999))}`),
+             ["0.65-0.65", "0.65-0.65", "1.2-1.2", "1.2-1.2", "1.2-1.2", "1.2-1.4", "0.65-0.65"], "„p–f“: beim ersten Mal p, bei der Wiederholung und danach f; Gabel bis zum ff, dann p");
+      gleich(N.texte(stueck([FFP + "@"]), 1).map((t) => t.text), ["ff p"], "zwei Lautstärken an einer Note in der Liste");
       }
       return pr;
     }, XML);

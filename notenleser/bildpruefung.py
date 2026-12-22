@@ -616,19 +616,21 @@ def _metronom_note(seite, x1, y):
     return None
 
 
-def _ocr_zeile(bild):
-    """Eine Textzeile in einem engen Ausschnitt lesen: ohne die Suche nach Text (_ocr_lesen), nur das Lesen selbst."""
+def _ocr_zeile(bild, mit_wert=False):
+    """Eine Textzeile in einem engen Ausschnitt lesen: ohne die Suche nach Text (_ocr_lesen), nur das Lesen selbst.
+    mit_wert: (Text, Sicherheit) statt nur des Texts."""
     global OCR_FEHLER
-    if OCR_FEHLER or min(bild.shape) < 4:
-        return ""
-    try:
-        rand = max(3, bild.shape[0] // 8)
-        bild = cv2.copyMakeBorder(bild, rand, rand, 2 * rand, 2 * rand, cv2.BORDER_CONSTANT, value=255)
-        erg = _ocr_aufruf(bild, suchen=False)
-        return " ".join(getattr(erg, "txts", None) or [])
-    except Exception as fehler:
-        OCR_FEHLER = f"{type(fehler).__name__}: {fehler}"
-        return ""
+    text, wert = "", 0.0
+    if not OCR_FEHLER and min(bild.shape) >= 4:
+        try:
+            rand = max(3, bild.shape[0] // 8)
+            bild = cv2.copyMakeBorder(bild, rand, rand, 2 * rand, 2 * rand, cv2.BORDER_CONSTANT, value=255)
+            erg = _ocr_aufruf(bild, suchen=False)
+            text = " ".join(getattr(erg, "txts", None) or [])
+            wert = min(map(float, getattr(erg, "scores", None) or [0.0]))
+        except Exception as fehler:
+            OCR_FEHLER = f"{type(fehler).__name__}: {fehler}"
+    return (text, wert) if mit_wert else text
 
 
 def _anfang_bis(text, stueck):
@@ -722,6 +724,107 @@ def _metronom_zahl(seite, x0, x1, y, zeile):
 
 
 _DYNAMIK = re.compile(r"^[pmfrsz]+(?:[\s.]+[pmfrsz]+)*\.?$")
+SICHER_LAUT = 0.75                                      # so sicher muss eine nur am Bild gefundene Lautstärke gelesen sein
+_LAUT = r"(?:p{1,4}|f{1,4}|m[pf]|sf{1,2}z|sfp|sf|rfz?|fz|fp)"
+_LAUT_TEXT = re.compile(rf"(?:([^\W\d_][^\W\d_.]*\.?(?: [^\W\d_]+\.?)*) )?({_LAUT})(?:-({_LAUT}))?(?: ([^\W\d_].*))?")
+
+
+def lautstaerke_im_text(text):
+    """„mf“, „p – f“, „sempre p“, „p dolce“: (Wort davor, Zeichen, Wort dahinter) – die Zeichen sind eins oder, bei „p–f“
+    (beim ersten Mal leise, bei der Wiederholung laut), zwei. None, wenn der Text keine Lautstärke ist."""
+    text = re.sub(r"\s*[-–—−⁻‐一~_]+\s*", "-", re.sub(r"\s+", " ", text).strip(" ,:;"))
+    m = _LAUT_TEXT.fullmatch(text)
+    if not m or _DYNAMIK.match(m.group(1) or "-") or _DYNAMIK.match(m.group(4) or "-"):
+        return None                                     # auch „ff p“ nicht: Das sind zwei Angaben nebeneinander
+    return m.group(1) or "", [z for z in m.group(2, 3) if z], m.group(4) or ""
+
+
+def dynamik_suchen(seite, hoechstens=80):
+    """Lautstärken unter den Notenzeilen („mf“, „p–f“, „sempre p“) als Zeichengruppen im Bild suchen und lesen: Liste
+    {system, x, x1, y, zeichen, davor, danach, sicher}; davor, danach = das Wort daneben („sempre“, „cresc.“). homr liest
+    Lautstärken mit den Noten, verliert aber von „p–f“ oft ein Zeichen, liest „mf“ manchmal als „mf“ und „f“ und
+    überliest manche ganz."""
+    if getattr(seite, "_dynamik", None) is not None:
+        return seite._dynamik
+    ab = seite.ab
+    seite._dynamik = funde = []
+    if not seite.systeme:
+        return funde
+    texte = [t for t in texte_lesen(seite) if _buchstaben(t["text"]) >= 3 and not lautstaerke_im_text(t["text"])
+             and re.search(r"[^\W\d_pmfrsz]", t["text"], re.I)]
+    maske = seite.ohne.copy()
+    for g in gabeln_suchen(seite):                      # Gabeln weg: Ein „p“ oder „f“ klebt oft an ihrem Ende
+        maske[max(0, int(g["y"] - 1.2 * ab)):int(g["y"] + 1.2 * ab), max(0, int(g["x0"])):int(g["x1"]) + 1] = 0
+    n, marken, stats, _ = cv2.connectedComponentsWithStats(maske, connectivity=8)
+    # Noten mit Hals, Bögen und lange Striche scheiden aus. Klebt ein „f“ an einem Notenhals, bleibt es ohne die
+    # langen senkrechten Striche übrig (höher als ein Notenkopf, schmaler als ein Balken).
+    gross = (stats[:, cv2.CC_STAT_HEIGHT] > 3.6 * ab) | (stats[:, cv2.CC_STAT_WIDTH] > 5 * ab)
+    gross[0] = False
+    haelse = cv2.dilate(cv2.morphologyEx(maske, cv2.MORPH_OPEN, np.ones((int(1.8 * ab), 1), np.uint8)), np.ones((1, 3), np.uint8))
+    n2, marken2, stats2, _ = cv2.connectedComponentsWithStats(np.where(gross[marken] & (haelse == 0), maske, 0), connectivity=8)
+    marken = np.where(marken2 > 0, marken2 + n, marken)
+    mitte = seite.bild.shape[1] / 2
+    folge = sorted(range(len(seite.systeme)), key=lambda k: float(seite.systeme[k][0]["verlauf"](mitte)))
+    teile = {k: [] for k in folge}
+    for i in range(1, n + n2):
+        if i == n or i < n and gross[i]:
+            continue
+        x, y, b, h, flaeche = (int(v) for v in (stats[i] if i < n else stats2[i - n]))
+        if flaeche < 0.03 * ab * ab or i > n and not (1.4 * ab <= h <= 3.6 * ab and b <= 3.5 * ab):
+            continue
+        cx, cy = x + b / 2, y + h / 2
+        im_text = any(t["x0"] - 0.3 * ab <= cx <= t["x1"] + 0.3 * ab and t["y0"] <= cy <= t["y1"] for t in texte)
+        for k, danach in zip(folge, folge[1:] + [None]):
+            unten = float(seite.systeme[k][4]["verlauf"](cx))
+            platz = float(seite.systeme[danach][0]["verlauf"](cx)) - unten if danach is not None else 14 * ab
+            if y > unten - 0.1 * ab and unten + 0.7 * ab < cy < unten + min(9 * ab, 0.7 * platz):
+                teile[k].append((x, x + b, y, y + h, i, im_text))
+                break
+    gruppen = []
+    for k, liste in teile.items():
+        offen = sorted(liste)
+        while offen:
+            # um das größte Zeichen herum: was auf derselben Höhe mit höchstens 1,5 Linienabständen Lücke folgt
+            haupt = max(offen, key=lambda t: t[3] - t[2])
+            if haupt[3] - haupt[2] < 0.9 * ab:
+                break
+            drin = [haupt]
+            while True:
+                x0, x1 = min(t[0] for t in drin), max(t[1] for t in drin)
+                neu = [t for t in offen if t not in drin and t[0] - x1 < 1.5 * ab and x0 - t[1] < 1.5 * ab
+                       and min(t[3], haupt[3]) - max(t[2], haupt[2]) >= 0.5 * (t[3] - t[2])]
+                if not neu:
+                    break
+                drin += neu
+            offen = [t for t in offen if t not in drin]
+            if x1 - x0 <= 16 * ab and not all(t[5] for t in drin):       # nur Text („dolce“) ist keine Lautstärke
+                gruppen.append((k, sorted(drin)))
+
+    def lesen(gruppe):
+        c, d = min(t[0] for t in gruppe), max(t[1] for t in gruppe)
+        a, b = min(t[2] for t in gruppe), max(t[3] for t in gruppe)
+        text, sicher = _ocr_zeile(np.where(np.isin(marken[a:b, c:d], [t[4] for t in gruppe]), 0, 255).astype(np.uint8), mit_wert=True)
+        if re.fullmatch(r"[pmfrsz\s\W]+", text, re.I):
+            text = text.lower()                         # in manchen Schriften sieht das p wie ein P aus
+        return (c, d, a, b, sicher, lautstaerke_im_text(text), text)
+
+    for k, gruppe in gruppen[:hoechstens]:
+        gelesen = [lesen(gruppe)]
+        if not gelesen[0][5] and gelesen[0][1] - gelesen[0][0] > 2 * ab:
+            # „f mf“ dicht nebeneinander (Ende einer Gabel, nächste Note): an der größten Lücke trennen. Stehen dort
+            # nur Buchstaben von Lautstärken („fmf“), genügt eine schmale.
+            luecken = [(gruppe[i][0] - max(t[1] for t in gruppe[:i]), i) for i in range(1, len(gruppe))]
+            weite, i = max(luecken, default=(0, 0))
+            schmal = re.fullmatch(r"[pmfsz\s]+", gelesen[0][6])
+            gelesen = [lesen(gruppe[:i]), lesen(gruppe[i:])] if weite >= (0.05 if schmal else 0.25) * ab else []
+            if schmal and not all(g[5] for g in gelesen):
+                gelesen = []
+        for c, d, a, b, sicher, laut, _ in gelesen:
+            if not laut:
+                continue
+            davor, zeichen, danach = laut
+            funde.append(dict(system=k, x=float(c), x1=float(d), y=(a + b) / 2, zeichen=zeichen, davor=davor, danach=danach, sicher=sicher))
+    return funde
 
 
 def angaben_lesen(seite, texte=None):
@@ -754,8 +857,11 @@ def angaben_lesen(seite, texte=None):
         if not metronom:
             if (_buchstaben(text) < 3 and not sprung) or t["sicher"] < 0.85 or not _ERLAUBT.match(text.replace("≈", "=")):
                 continue
-            if _DYNAMIK.match(text):                    # „f mf“, „sfz“: Dynamik liest homr selbst
+            if _DYNAMIK.match(text.replace("-", " ")):  # „f mf“, „sfz“, „p-f“: Lautstärke, kein Text
                 continue
+            if any((f["davor"] or f["danach"]) and f["sicher"] >= SICHER_LAUT and t["y0"] < f["y"] < t["y1"]
+                   and min(f["x1"], t["x1"]) - max(f["x"], t["x0"]) > 0.7 * (t["x1"] - t["x0"]) for f in dynamik_suchen(seite)):
+                continue                                # „sempre p“, „p cresc.“: Das Wort kommt mit der Lautstärke
             if text in (kopf.get("stimme"), ) or (kopf.get("titel") and kopf["titel"].lower() in text.lower() and t["y1"] < _oberkante(seite)):
                 continue
             if _NICHT_MUSIK.search(text) or _VON_NAME.search(text) or len(text) > 60:
@@ -1298,6 +1404,20 @@ def taktstriche(seite, k, mit_anteil=False):
         else:
             x += 1
     return (striche, anteil) if mit_anteil else striche
+
+
+def leeres_zeilenende(seite, k):
+    """Laufen die Notenlinien von System k hinter dem letzten Taktstrich weiter, ohne dass dort etwas steht?
+    Rückgabe: x des Taktstrichs, sonst None. (Eine Vorankündigung – neue Tonart, neuer Schlüssel – ist Tinte.)"""
+    ab = seite.ab
+    ende = seite.x_bereich(k)[1]
+    striche = taktstriche(seite, k)
+    if not striche or not 1.2 * ab < ende - striche[-1][1] < 8 * ab:
+        return None
+    x = striche[-1][1]
+    oben, unten = (float(seite.systeme[k][i]["verlauf"](x)) for i in (0, 4))
+    feld = seite.ohne[max(0, int(oben - 2 * ab)):int(unten + 0.3 * ab), int(x + 0.35 * ab):int(ende)]
+    return float(x) if feld.sum() < 0.15 * ab * ab else None
 
 
 def _punkte_neben(seite, punkte, anteil, k, kante, richtung):

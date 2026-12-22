@@ -615,7 +615,7 @@ const NotenXML = (() => {
    *  Titel. Und vor der Note einer Metronomangabe fehlt der Abstand („Allegro♩ = 126“).
    *  Die gespeicherte Datei bleibt, wie MusicXML es verlangt.
    *  Rückgabe: doc selbst oder eine angepasste Kopie. */
-  function fuerVerovio(doc) {
+  function fuerVerovio(doc, fuer = "") {
     const stimmen = (d) => Array.from(d.querySelectorAll("part-name"))
       .filter((pn) => pn.textContent.trim() && pn.getAttribute("print-object") !== "no");
     const rechts = (m) => kinder(m, "barline").find((b) => (b.getAttribute("location") || "right") === "right");
@@ -643,11 +643,11 @@ const NotenXML = (() => {
     const vorMetronom = (d) => Array.from(d.querySelectorAll("direction-type > metronome"))
       .map((m) => m.parentNode.previousElementSibling && m.parentNode.previousElementSibling.lastElementChild)
       .filter((w) => w && w.tagName === "words" && /\S$/.test(w.textContent));
-    if (!bloecke(takte(doc)).some(noetig) && !stimmen(doc).length && !vorMetronom(doc).length) return doc;
+    if (!bloecke(takte(doc)).some(noetig) && !stimmen(doc).length && !vorMetronom(doc).length && !fuer) return doc;
     const kopie = doc.cloneNode(true);
     for (const w of vorMetronom(kopie)) w.textContent += "\u00a0";
     const namen = stimmen(kopie);
-    if (namen.length) {
+    if (namen.length || fuer) {
       const wurzel = kopie.documentElement;
       let work = kind(wurzel, "work");
       if (!work) {
@@ -656,7 +656,7 @@ const NotenXML = (() => {
       }
       if (!kind(work, "work-number")) {                 // Verovio setzt sie als Untertitel
         const zeile = kopie.createElement("work-number");
-        zeile.textContent = namen[0].textContent.trim();
+        zeile.textContent = [namen.length ? namen[0].textContent.trim() : "", fuer].filter(Boolean).join(" – ");
         work.insertBefore(zeile, work.firstElementChild);
       }
       for (const pn of namen) pn.setAttribute("print-object", "no");
@@ -841,17 +841,24 @@ const NotenXML = (() => {
 
   /* ---------- Textangaben und Studierzeichen ---------- */
 
-  /** Textangaben („Trio“, „rit.“, „D.C. al Fine“), Studierzeichen (eingerahmt) und Sprungzeichen (Segno,
-   *  Coda) eines Takts – bei einer Mehrtaktpause des ganzen Blocks. Lautstärke-Zeichen gehören nicht dazu.
+  /** Textangaben („Trio“, „rit.“, „D.C. al Fine“), Studierzeichen (eingerahmt), Sprungzeichen (Segno, Coda),
+   *  Gabeln und Lautstärken eines Takts – bei einer Mehrtaktpause des ganzen Blocks.
    *  Rückgabe: [{ el, text, zeichen, sprung }] (el = das <direction>-Element; sprung = was die Angabe
-   *  fürs Abspielen bedeutet: "", "segno", "coda", "zurCoda", "fine", "dacapo", "dalsegno"). */
+   *  fürs Abspielen bedeutet: "", "segno", "coda", "zurCoda", "fine", "dacapo", "dalsegno"); bei einer
+   *  Lautstärke auch note = vor der wievielten Note des Takts sie steht (0 = am Taktende). */
   function texte(doc, nr) {
     const block = taktBlock(doc, nr);
     if (!block) return [];
     const aus = [];
     for (const m of takte(doc).slice(block.start, block.ende + 1)) {
-      for (const d of kinder(m, "direction")) {
-        const typ = kind(d, "direction-type");
+      const haupt = kinder(m, "note").filter((n) => !kind(n, "chord") && !kind(n, "grace"));
+      for (const d of Array.from(m.children)) {
+        for (const l of dynamikIn(d)) {
+          const naechste = d.tagName === "note" ? haupt.indexOf(hauptnote(d))
+            : haupt.findIndex((n) => d.compareDocumentPosition(n) & 4);                    // 4 = steht dahinter
+          aus.push({ ...l, zeichen: false, sprung: "", dynamik: true, note: naechste + 1 });
+        }
+        const typ = d.tagName === "direction" ? kind(d, "direction-type") : null;
         if (!typ) continue;
         const klang = kind(d, "sound");
         const sprung = !klang ? "" : klang.hasAttribute("segno") ? "segno" : klang.hasAttribute("tocoda") ? "zurCoda"
@@ -954,11 +961,12 @@ const NotenXML = (() => {
   /** Text über die Note setzen (ohne Note: an den Taktanfang). Ein Studierzeichen wird eingerahmt, Text
    *  mit großem Anfangsbuchstaben fett (Tempo, Abschnitt), sonst kursiv (Vortrag). „Fine“, „D.C. …“
    *  und „D.S. …“ gelten am Taktende und stehen deshalb dort; beim Abspielen werden sie befolgt.
-   *  Aus „Tempo 96“ oder „Allegro = 126“ wird eine Metronomangabe. */
+   *  Aus „Tempo 96“ oder „Allegro = 126“ wird eine Metronomangabe, aus „mf“ oder „p-f“ eine Lautstärke. */
   function textEinfuegen(doc, nr, text, vorNote) {
     text = String(text || "").replace(/\s+/g, " ").trim().slice(0, 60);
     let m = takt(doc, nr);
     if (!m || !text) return null;
+    if (dynamikLesen(text)) return dynamikSetzen(doc, nr, text, vorNote);
     const metronom = metronomLesen(text);
     if (metronom) {
       const z = zustandBei(doc, nr);
@@ -993,6 +1001,85 @@ const NotenXML = (() => {
     const ende = gabelEnde(el);                          // eine Gabel verschwindet ganz
     if (ende) ende.remove();
     el.remove();
+  }
+
+  /* ---------- Lautstärken (p, mf, ff, sfz, p–f) ---------- */
+
+  /** „mf“, „sfz“ oder „p-f“ als Folge von Zeichen (["mf"], ["p", "f"]); null, wenn der Text keine Lautstärke ist. */
+  function dynamikLesen(text) {
+    const teile = String(text || "").trim().split(/\s*[-–—/]\s*/);
+    const stufe = (z) => !!DYNAMIK[z] && !AKZENT.includes(z) && z !== "pf";
+    if (teile.length === 1) return stufe(teile[0]) || AKZENT.includes(teile[0]) ? teile : null;
+    return teile.length === 2 && teile.every(stufe) ? teile : null;
+  }
+
+  function dynamikText(dyn) {
+    return Array.from(dyn.children).map((z) => {
+      if (z.tagName !== "other-dynamics") return z.tagName;
+      return /[a-zäöüù]/i.test(z.textContent) ? ` ${z.textContent} ` : z.textContent;      // „p dolce“, aber „p–f“
+    }).join("").replace(/\s+/g, " ").trim();
+  }
+
+  /** Lautstärken in einer Richtung oder an einer Note: [{ el, text }] (el = was beim Löschen verschwindet). */
+  function dynamikIn(d) {
+    const aus = [];
+    const art = d.tagName === "direction" ? "direction-type" : d.tagName === "note" ? "notations" : "";
+    for (const huelle of art ? kinder(d, art) : []) {
+      for (const dyn of kinder(huelle, "dynamics")) {
+        aus.push({ el: art === "notations" ? dyn : kinder(d, art).length > 1 ? huelle : d, text: dynamikText(dyn) });
+      }
+    }
+    return aus;
+  }
+
+  /** Zu einem Akkordton oder Vorschlag die Note, vor der Angaben stehen. */
+  function hauptnote(note) {
+    let n = note;
+    while (n && (n.tagName !== "note" || kind(n, "grace"))) n = n.tagName === "backup" ? null : n.nextElementSibling;
+    n = n || note;                                       // Vorschläge am Taktende (Nachschlag): keine Note dahinter
+    while (n && kind(n, "chord") && n.previousElementSibling && n.previousElementSibling.tagName === "note") n = n.previousElementSibling;
+    return n;
+  }
+
+  /** Lautstärken, die an dieser Note oder Pause stehen (in Leserichtung). */
+  function dynamikBei(note) {
+    const n = hauptnote(note);
+    const aus = n ? dynamikIn(n) : [];
+    for (let d = n && n.previousElementSibling; d; d = d.previousElementSibling) {
+      if (d.tagName === "backup" || d.tagName === "forward" || (d.tagName === "note" && !kind(d, "grace"))) break;
+      aus.unshift(...dynamikIn(d));
+    }
+    return aus;
+  }
+
+  function dynamikEntfernen(note) {
+    for (const l of dynamikBei(note)) l.el.remove();
+  }
+
+  /** Lautstärke („mf“, „sfz“, „p-f“) an eine Note setzen (ohne Note: an den Taktanfang); was dort schon steht, wird
+   *  ersetzt. */
+  function dynamikSetzen(doc, nr, text, vorNote) {
+    const m = takt(doc, nr);
+    const folge = dynamikLesen(text);
+    if (!m || !folge) return null;
+    const note = hauptnote(vorNote && vorNote.parentNode === m ? vorNote : kind(m, "note"));
+    if (note) dynamikEntfernen(note);
+    const d = doc.createElement("direction");
+    d.setAttribute("placement", "below");
+    const typ = doc.createElement("direction-type");
+    const dyn = doc.createElement("dynamics");
+    folge.forEach((z, i) => {
+      if (i) {
+        const strich = doc.createElement("other-dynamics");
+        strich.textContent = "–";
+        dyn.appendChild(strich);
+      }
+      dyn.appendChild(doc.createElement(z));
+    });
+    typ.appendChild(dyn);
+    d.appendChild(typ);
+    m.insertBefore(d, textStelle(m, false, note));
+    return d;
   }
 
   /* ---------- Gabeln (Crescendo, Decrescendo) ---------- */
@@ -1192,7 +1279,8 @@ const NotenXML = (() => {
   const AKZENT = ["sf", "sfz", "sffz", "fz", "rf", "rfz", "sfzp", "fp", "sfp"];
 
   /** Dynamik und Gabeln je Spielblock (Liste wie spielBloecke) mit ihrer Zeit im Block in Vierteln:
-   *  [[{t, art: "stufe"|"akzent"|"cresc"|"dim"|"ende", stufe?, nummer?}], …] */
+   *  [[{t, art: "stufe"|"akzent"|"cresc"|"dim"|"ende", stufe?, folge?, nummer?}], …]; folge steht bei „p–f“:
+   *  die Lautstärke beim ersten Mal und bei der Wiederholung (stufe ist die erste). */
   function lautstaerkeAngaben(doc, bloecke) {
     const alle = takte(doc);
     return (bloecke || spielBloecke(doc)).map((b) => {
@@ -1201,8 +1289,13 @@ const NotenXML = (() => {
       for (const m of alle.slice(b.start, b.ende + 1)) {
         let pos = 0, laenge = 0;
         const dynamik = (dyn, t) => {
-          for (const z of Array.from(dyn.children)) {
-            const name = z.tagName;
+          const gelesen = dynamikLesen(dynamikText(dyn));
+          if (gelesen && gelesen.length === 2) {
+            const folge = gelesen.map((name) => DYNAMIK[name]);
+            aus.push({ t, art: "stufe", stufe: folge[0], folge });
+            return;
+          }
+          for (const name of gelesen || Array.from(dyn.children).map((z) => z.tagName)) {
             if (AKZENT.includes(name)) aus.push({ t, art: "akzent" });
             if (DYNAMIK[name]) aus.push({ t, art: "stufe", stufe: DYNAMIK[name] });
           }
@@ -1274,6 +1367,25 @@ const NotenXML = (() => {
       let f = !s ? 1 : T >= s.T1 ? s.L1 : s.L0 + ((s.L1 - s.L0) * (T - s.T)) / (s.T1 - s.T);
       if (akzente.some((a) => Math.abs(a - T) < 0.02)) f *= 1.4;
       return f;
+    };
+  }
+
+  /** Wie pegelVerlauf, aber entlang der Wiedergabe: Die Rückgabe wird für jeden gespielten Block der Reihe nach
+   *  aufgerufen und liefert dessen Lautstärke als Funktion der Zeit im Block. Bei „p–f“ gilt beim ersten Mal das p,
+   *  ab der Wiederholung das f – bis zur nächsten Angabe, auch hinter dem wiederholten Teil. */
+  function pegelAblauf(angaben, laengen) {
+    const mal = angaben.map(() => 0);
+    const fertig = new Map();
+    return (block) => {
+      mal[block]++;
+      const stand = angaben.map((liste, i) => (liste.some((e) => e.folge) ? Math.min(2, Math.max(1, mal[i])) : 0));
+      const schluessel = stand.join("");
+      if (!fertig.has(schluessel)) {
+        const jetzt = angaben.map((liste, i) => liste.map((e) => (e.folge ? { ...e, stufe: e.folge[stand[i] - 1] } : e)));
+        fertig.set(schluessel, pegelVerlauf(jetzt, laengen));
+      }
+      const pegel = fertig.get(schluessel);
+      return (t) => pegel(block, t);
     };
   }
 
@@ -1492,7 +1604,7 @@ const NotenXML = (() => {
 
   /* ---------- Titel ---------- */
 
-  function titelSetzen(doc, titel, stimme) {
+  function titelSetzen(doc, titel, stimme, komponist = "") {
     const wurzel = doc.documentElement;
     let work = kind(wurzel, "work");
     if (!work) {
@@ -1501,6 +1613,20 @@ const NotenXML = (() => {
     }
     setzeText(work, "work-title", titel || "");
     for (const pn of doc.querySelectorAll("part-name, score-instrument > instrument-name")) pn.textContent = stimme || "";
+    let angaben = kind(wurzel, "identification");
+    const alt = angaben && kinder(angaben, "creator").find((c) => c.getAttribute("type") === "composer");
+    if (!komponist) {
+      if (alt) alt.remove();
+      return;
+    }
+    if (!angaben) {
+      angaben = doc.createElement("identification");
+      const davor = ["work", "movement-number", "movement-title"];
+      wurzel.insertBefore(angaben, Array.from(wurzel.children).find((k) => !davor.includes(k.tagName)));
+    }
+    const eintrag = alt || angaben.insertBefore(doc.createElement("creator"), angaben.firstElementChild);
+    eintrag.setAttribute("type", "composer");
+    eintrag.textContent = komponist;
   }
 
   function titelLesen(doc) {
@@ -1526,8 +1652,8 @@ const NotenXML = (() => {
   const ZEICHEN = { whole: "Ganze", half: "Halbe", quarter: "♩", eighth: "♪", "16th": "16tel", "32nd": "32tel", "64th": "64tel" };
 
   function beschriftung(n) {
-    const zeichen = [n.kreuz ? "×" : "", n.el ? artikulationen(n.el).map((a) => ARTIKULATIONEN.find((x) => x.name === a).zeichen).join(" ") : ""]
-      .filter(Boolean).join(" ");
+    const zeichen = [n.kreuz ? "×" : "", n.el ? artikulationen(n.el).map((a) => ARTIKULATIONEN.find((x) => x.name === a).zeichen).join(" ") : "",
+      n.el && !n.akkord && !n.vorschlag ? dynamikBei(n.el).map((l) => l.text).join(" ") : ""].filter(Boolean).join(" ");
     if (n.pause && n.ganztakt) return { wert: "Takt", name: "Ganztaktpause", zeichen };
     const wert = (ZEICHEN[n.typ] || "?") + ".".repeat(n.punkte) + (n.triole ? "³" : "");
     if (n.pause) return { wert, name: "Pause", zeichen };
@@ -1545,6 +1671,7 @@ const NotenXML = (() => {
     spielBloecke, ablauf, ablaufText,
     sprungArt, spruengeAuszeichnen, zeichenEinfuegen,
     kreuzUmschalten,
-    gabelEinfuegen, gabelVerlaengern, gabelEnde, lautstaerkeAngaben, pegelVerlauf, schlag, zeitmass,
+    dynamikLesen, dynamikBei, dynamikSetzen, dynamikEntfernen,
+    gabelEinfuegen, gabelVerlaengern, gabelEnde, lautstaerkeAngaben, pegelVerlauf, pegelAblauf, schlag, zeitmass,
   };
 })();

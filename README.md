@@ -98,20 +98,24 @@ neumascan, aber auf dem eigenen Vereins-Server und ohne Kosten pro Seite):
    ist einer zu viel: **„+ Takt danach“** und **„Takt löschen“**; bei einer Mehrtaktpause lässt
    sich die Länge mit − und + ändern. **„Text …“** zeigt die Textangaben und Studierzeichen des
    Takts – löschen oder neue eintragen („Trio“, „rit.“; ein einzelner Großbuchstabe oder eine
-   Zahl wird ein eingerahmtes Studierzeichen, „Tempo 96“ eine Metronomangabe). Auch Segno, Coda,
-   „D.C. al Fine“ und Crescendo-/Decrescendo-Gabeln lassen sich dort setzen.
+   Zahl wird ein eingerahmtes Studierzeichen, „Tempo 96“ eine Metronomangabe). Auch **Lautstärken**
+   (pp bis ff, sfz, „p–f“ für „beim ersten Mal leise, bei der Wiederholung laut“), Segno, Coda,
+   „D.C. al Fine“ und Crescendo-/Decrescendo-Gabeln lassen sich dort setzen, ändern und löschen.
 3. **▶ Abspielen:** Das Stück erklingt in der klingenden Tonhöhe des Instruments, die gespielte
    Note wird rot markiert. Das **Tempo** kommt vom Blatt („♩ = 126“, „Allegro“, auch Wechsel
    mitten im Stück) und lässt sich beim Spielen verstellen; ein **Metronom** und ein
    **vorgezählter Takt** lassen sich dazuschalten (unter „⋯“). **Wiederholungen, Volten und Sprünge**
    (D.C., D.S., Fine, Coda) werden befolgt; unter den Noten steht, in welcher Reihenfolge die Takte
-   drankommen. Dynamik (pp bis ff, Gabeln), Staccato, Akzente, Haltebögen, Vorschläge und Stampfer
-   sind zu hören. Während des Abspielens einen Takt antippen springt dorthin; im Takt-Fenster
+   drankommen. Lautstärken (auch „p–f“ bei Wiederholungen), Gabeln, Staccato, Akzente, Haltebögen,
+   Vorschläge und Stampfer sind zu hören. Während des Abspielens einen Takt antippen springt dorthin; im Takt-Fenster
    startet „▶ Ab hier“ ab diesem Takt.
 4. **Transponieren:** „Diese Stimme ist für …“ (z. B. B-Trompete) und „Anzeigen für …“
    (z. B. Es-Horn, Horn in F, Posaune im Bassschlüssel). Die Lage im Notensystem wird
    automatisch passend gewählt.
-5. **PDF:** sauber gesetzt (A4), auch transponiert. Unter „⋯“ zusätzlich **MusicXML** für MuseScore.
+5. **PDF** fürs Notenpult: sauber gesetzt in echtem A4, auch transponiert (dann steht „für Es-Horn“
+   oder Ähnliches dabei). Titel, Stimme und Komponist stehen oben, auf Folgeseiten Titel, Stimme und
+   „Seite 2 von 3“. Spart es ein Blatt, werden die Noten bis zu 12 % kleiner gedruckt. Unter „⋯“
+   zusätzlich **MusicXML** für MuseScore.
 6. **Speichern:** legt das Stück in der **Vereins-Bibliothek** ab (Titel, Stimme, Instrument,
    Komponist). Alle Mitglieder mit dem Vereinskennwort können dort suchen, öffnen, anhören,
    transponieren und drucken (📚 oben in der App). Mehrere Stimmen eines Stücks stehen unter
@@ -143,8 +147,11 @@ Texterkennung mit und setzt sie an ihren Takt. **Segno, Coda** und Sprünge wie 
 bekommen dabei ihre Bedeutung fürs Abspielen. Bei **Metronomangaben** („Allegro ♩ = 126“) entscheidet
 das Bild, welche Note vor dem „=“ steht (60 von 60 auf gesetzten Prüfseiten in drei Notenschriften,
 sauber und als nachgestelltes Handyfoto). **Crescendo- und Decrescendo-Gabeln** werden an ihren zwei
-zusammenlaufenden Strichen erkannt. An echten Vereinsseiten sind Stampfer, Sprungzeichen, Gabeln
-und Metronomangaben noch nicht ausgezählt. **Bindebögen**, denen homr Anfang oder Ende
+zusammenlaufenden Strichen erkannt. **Lautstärken** werden mit dem Bild verglichen, weil homr von
+„p–f“ oft nur ein Zeichen liest und manche übersieht: 143 von 144 auf sieben gesetzten Prüfseiten in
+vier Notenschriften, fünf davon als nachgestelltes Handyfoto (homr allein: 90); auch diese Seiten
+wurden zum Entwickeln benutzt. An echten Vereinsseiten sind Stampfer, Sprungzeichen, Gabeln,
+Lautstärken und Metronomangaben noch nicht ausgezählt. **Bindebögen**, denen homr Anfang oder Ende
 verloren hat (oft am Zeilenwechsel), werden nach dem Muster gleich gebauter Takte geschlossen
 oder entfernt – sonst zöge der Notensatz einen Bogen über die halbe Seite. Die übrigen Regeln
 sind an denselben sechs Seiten abgestimmt, an denen sie gemessen wurden; bei anderen

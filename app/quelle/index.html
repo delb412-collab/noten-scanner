@@ -262,7 +262,7 @@
     <div class="reihe ganzer-takt" aria-label="Ganzer Takt">
       <button id="takt-einfuegen" type="button" title="Leeren Takt hinter diesem einfügen">+ Takt danach</button>
       <button id="takt-entfernen" type="button" title="Diesen Takt löschen">Takt löschen</button>
-      <button id="takt-texte" type="button" title="Textangaben und Studierzeichen in diesem Takt">Text …</button>
+      <button id="takt-texte" type="button" title="Textangaben, Studierzeichen, Lautstärke und Gabeln in diesem Takt">Text …</button>
       <span id="takt-pausen" class="pausen versteckt">
         <button id="takt-pausen-weniger" type="button" aria-label="Ein Pausentakt weniger">−</button>
         <span><output id="takt-pausen-zahl">1</output> <span id="takt-pausen-wort">Takte</span> Pause</span>
@@ -283,11 +283,26 @@
     <ul id="text-liste" class="textliste"></ul>
     <label class="feld"><span>Neuer Text oder Studierzeichen</span>
       <input name="neu" type="text" maxlength="60" placeholder="z. B. Trio, rit., Tempo 96, A" autocomplete="off" autocapitalize="off" enterkeyhint="done"></label>
-    <p class="klein">Der Text steht über der gewählten Note. Ein einzelner Großbuchstabe oder eine Zahl wird als Studierzeichen eingerahmt, „Tempo 96“ wird zur Metronomangabe.</p>
+    <p class="klein">Der Text steht über der gewählten Note. Ein einzelner Großbuchstabe oder eine Zahl wird als Studierzeichen eingerahmt, „Tempo 96“ wird zur Metronomangabe, „mf“ oder „p-f“ zur Lautstärke.</p>
     <div class="zeile">
       <button class="knopf" value="nein">Schließen</button>
       <button class="knopf haupt" value="ok">Hinzufügen</button>
     </div>
+    <fieldset class="spruenge">
+      <legend>Lautstärke</legend>
+      <div id="text-dynamik" class="chips lautstaerken">
+        <button type="button" data-dynamik="pp" title="Sehr leise">pp</button>
+        <button type="button" data-dynamik="p" title="Leise">p</button>
+        <button type="button" data-dynamik="mp" title="Mittelleise">mp</button>
+        <button type="button" data-dynamik="mf" title="Mittellaut">mf</button>
+        <button type="button" data-dynamik="f" title="Laut">f</button>
+        <button type="button" data-dynamik="ff" title="Sehr laut">ff</button>
+        <button type="button" data-dynamik="sfz" title="Diese Note stark betont">sfz</button>
+        <button type="button" data-dynamik="fp" title="Laut beginnen, sofort leise">fp</button>
+        <button type="button" data-dynamik="p–f" title="Beim ersten Mal leise, bei der Wiederholung laut">p–f</button>
+      </div>
+      <p class="klein">Gilt ab der gewählten Note und ersetzt, was dort steht; noch einmal antippen löscht. „p–f“ heißt: beim ersten Mal leise, bei der Wiederholung laut.</p>
+    </fieldset>
     <fieldset class="spruenge">
       <legend>Sprungzeichen (werden beim Abspielen befolgt)</legend>
       <div id="text-spruenge" class="chips">
