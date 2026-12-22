@@ -128,6 +128,9 @@ const pruefen = (ok, meldung) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  "
     const vorbelegt = await s.inputValue("#pdf-name");
     naechste = antwort({ titel: "Lummerland", stimme: "1. Trompete Bb", instrument: "b" }, "1. Trompete Bb");
     await s.click("#knopf-erkennen");
+    await s.waitForSelector("#dialog-frage[open]");             // oben wurde etwas korrigiert und nicht gespeichert
+    pruefen(/„Texte-Test“ sind Korrekturen/.test(await s.textContent("#frage-text")), "Vor dem Ersetzen eines korrigierten Stücks wird gefragt");
+    await s.click("#dialog-frage button[value=ja]");
     await s.waitForFunction(() => document.querySelector("#partitur-titel").textContent === "Lummerland", null, { timeout: 30000 });
     let z = await s.evaluate(() => ({ meta: Partitur._P.meta, feld: document.querySelector("#pdf-name").value, meldung: document.querySelector("#meldung").textContent }));
     pruefen(/^Noten \d/.test(vorbelegt) && gesendet && gesendet[1] === "", `Ohne eigenen Namen („${vorbelegt}“ ist nur vorbelegt) geht kein Titel an den Server`);

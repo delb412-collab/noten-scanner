@@ -14,7 +14,8 @@ const Partitur = (() => {
     anzeige: { nach: null, oktave: 0 },
     zoom: 40,
     rueckgaengig: [],
-    geaendert: false,
+    geaendert: false,       // noch nicht in der Bibliothek gespeichert
+    handarbeit: false,      // davon etwas, das der Nutzer selbst korrigiert oder bestätigt hat
   };
   let vrv = null;           // Verovio für die ganze Partitur
   let vrvTakt = null;       // Verovio für die Vorschau eines Takts
@@ -44,17 +45,18 @@ const Partitur = (() => {
   async function anfrage(pfad, optionen = {}) {
     const { adresse, kennwort } = server();
     if (!adresse) throw new Error("Bitte in den Einstellungen die Server-Adresse eintragen.");
-    const kopf = { ...(optionen.headers || {}), "X-Kennwort": kennwort };
+    // prozentkodiert, denn Zeichen wie „€“ kann eine Kopfzeile sonst nicht übertragen
+    const kopf = { ...(optionen.headers || {}), "X-Kennwort": encodeURIComponent(kennwort.trim()) };
     let antwort;
     try {
       antwort = await fetch(adresse + pfad, { ...optionen, headers: kopf });
     } catch (_) {
       throw new Error("Der Server ist nicht erreichbar. Internetverbindung und Server-Adresse prüfen.");
     }
-    if (antwort.status === 401) throw new Error("Das Vereinskennwort stimmt nicht (Einstellungen).");
     if (!antwort.ok) {
       let text = `Fehler ${antwort.status}`;
       try { text = (await antwort.json()).detail || text; } catch (_) { /* keine JSON-Antwort */ }
+      if (antwort.status === 401) text = "Das Vereinskennwort stimmt nicht (Einstellungen).";
       const f = new Error(text);
       f.status = antwort.status;
       throw f;
@@ -69,12 +71,12 @@ const Partitur = (() => {
   /** Wartet, bis der Server antwortet (ein schlafender Server braucht beim ersten Mal bis zu 1–2 Minuten).
    *  Die Abfrage wartet auf dem Server bis zu 20 s auf „bereit“ – solange sie offen ist, lädt Cloud Run
    *  die Erkennung mit voller Kraft. */
-  async function serverWecken(melde) {
+  async function serverWecken(melde, abbrechen = () => false) {
     const { adresse } = server();
     if (!adresse) throw new Error("Bitte in den Einstellungen die Server-Adresse eintragen.");
     const ende = Date.now() + 240000;
     let versuche = 0;
-    while (Date.now() < ende) {
+    while (Date.now() < ende && !abbrechen()) {
       const t0 = Date.now();
       try {
         const a = await fetch(adresse + "/api/status?warten=20", { cache: "no-store" });
@@ -92,7 +94,7 @@ const Partitur = (() => {
       const rest = 3000 - (Date.now() - t0);         // ältere Server warten nicht: dann wie früher alle 3 s
       if (rest > 0) await new Promise((r) => setTimeout(r, rest));
     }
-    throw new Error("Der Server antwortet nicht. Bitte später noch einmal versuchen.");
+    if (!abbrechen()) throw new Error("Der Server antwortet nicht. Bitte später noch einmal versuchen.");
   }
 
   /* ---------- Bildschirme ---------- */
@@ -102,12 +104,30 @@ const Partitur = (() => {
     window.scrollTo(0, 0);
   }
 
-  const DAUER_HINWEIS = "Die Notenerkennung braucht je Seite etwa eine halbe bis eine Minute.";
-  function fortschritt(text, an = true, detail = DAUER_HINWEIS) {
+  function zumStart() {
+    bildschirm = null;
+    zeigen("#start");
+    letzteZeigen();
+    laufZeigen();
+  }
+
+  /** Partitur-Bildschirm ohne Noten: Warten auf eine Erkennung oder ein Stück aus der Bibliothek (besitzer). */
+  function warteseite(besitzer, titel) {
+    bildschirm = besitzer;
+    $("#partitur").classList.add("ohne-noten");
+    $("#partitur-titel").textContent = titel;
+    $("#partitur-noten").innerHTML = "";
+    zeigen("#partitur");
+  }
+
+  const DAUER_HINWEIS = "Das dauert je Seite etwa eine halbe Minute. Du kannst die App solange verlassen – die Erkennung läuft auf dem Server weiter.";
+  function fortschritt(text, an = true, detail = "", anteil = 0) {
     $("#partitur-fortschritt").classList.toggle("versteckt", !an);
+    $("#partitur-fortschritt-balken").classList.toggle("versteckt", !anteil);
+    $("#partitur-fortschritt-balken").value = anteil || 0;
     $("#partitur-fortschritt-text").textContent = text || "";
     $("#partitur-fortschritt-detail").textContent = an ? detail : "";
-    $("#partitur").classList.toggle("laedt", an);       // solange keine leere Notenkarte und kein Tipp
+    $("#partitur").classList.toggle("laedt", an);       // solange keine leere Notenkarte
   }
 
   /* ---------- Verovio laden ---------- */
@@ -161,6 +181,64 @@ const Partitur = (() => {
     return true;
   }
 
+  // Eine Erkennung gehört nicht zum Bildschirm: Sie läuft auf dem Server weiter, wenn man zurückgeht, das Handy
+  // weglegt oder das iPhone die App beendet. Seitenbilder, Auftragsnummer und Ergebnis liegen deshalb auf dem
+  // Gerät, bis die Noten geöffnet oder verworfen sind. Es gibt immer nur eine.
+  let lauf = null;          // {id, seiten, name, bilder, gesendet, ergebnis, fehler, unterbrochen; dazu text, anteil, treibt}
+  let bildschirm = null;    // wem der Partitur-Bildschirm gerade gehört: P, der Erkennung oder einem ladenden Stück
+
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const neueNummer = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+  function laufSichern() {
+    const l = lauf;
+    return vorgang("meta", "readwrite", (s) => (l
+      ? s.put({ id: l.id, seiten: l.seiten, name: l.name, bilder: l.bilder, gesendet: l.gesendet, ergebnis: l.ergebnis,
+                fehler: l.fehler, unterbrochen: l.unterbrochen }, "erkennung")
+      : s.delete("erkennung")));
+  }
+
+  /** Zwischenstand auf der Karte der Startseite und – falls sie gerade zu sehen ist – auf der Warteseite. */
+  function laufZeigen() {
+    const l = lauf;
+    const karte = $("#erkennung");
+    karte.classList.toggle("versteckt", !l);
+    if (!l) return;
+    const fertig = !!l.ergebnis && !l.fehler;
+    const text = l.fehler || (l.text || "") + (l.anteil ? ` (${Math.round(l.anteil * 100)}\u00a0%)` : "");
+    karte.classList.toggle("fehler", !!l.fehler);             // ohne Kreisel, siehe app.css
+    karte.classList.toggle("fertig", fertig);
+    $("#erkennung-titel").textContent = l.fehler ? "Erkennung unterbrochen" : fertig ? "Noten fertig erkannt" : "Noten werden erkannt";
+    $("#erkennung-text").textContent = fertig ? l.name || ((l.ergebnis.vorschlag || {}).titel || "") : text;
+    $("#knopf-erkennung").textContent = l.fehler ? "Weiter" : fertig ? "Öffnen" : "Ansehen";
+    if (bildschirm !== l) return;
+    fortschritt(l.fehler ? "" : text, !l.fehler, DAUER_HINWEIS, l.anteil);
+    if (l.fehler) {
+      const feld = $("#partitur-noten");
+      feld.innerHTML = `<p class="hinweis fehler">${textSicher(l.fehler)}</p><button class="knopf gross" type="button">Noch einmal versuchen</button>`;
+      feld.querySelector("button").addEventListener("click", laufAnsehen);
+    }
+  }
+
+  function laufStand(l, text, anteil = 0) {
+    if (lauf !== l) return;
+    l.text = text;
+    l.anteil = anteil;
+    laufZeigen();
+  }
+
+  /** Warteseite zeigen; ein fertiges Ergebnis öffnen, eine unterbrochene Erkennung fortsetzen. */
+  function laufAnsehen() {
+    const l = lauf;
+    if (!l) return;
+    spieler.stoppen();
+    warteseite(l, l.name || "Noten erkennen");
+    l.fehler = "";
+    laufZeigen();
+    if (l.ergebnis) laufOeffnen(l);
+    else laufTreiben(l);
+  }
+
   async function erkennen() {
     const seiten = fertigeSeiten();
     if (!seiten.length) return;
@@ -169,71 +247,183 @@ const Partitur = (() => {
       einstellungenOeffnen();            // aus app.js
       return;
     }
-    spieler.stoppen();
-    zeigen("#partitur");
-    const eigener = eigenerName();
-    $("#partitur-titel").textContent = eigener || "Noten erkennen";
-    $("#partitur-noten").innerHTML = "";
-    $("#partitur-werkzeuge").classList.add("versteckt");
-    $("#partitur-pruefen").classList.add("versteckt");
+    const kennung = JSON.stringify(seiten.map((s) => [s.id, s.einstellungenGenutzt]));
+    if (lauf && lauf.seiten === kennung) {                    // läuft schon oder ist fertig: nicht noch einmal
+      lauf.name = eigenerName();
+      laufAnsehen();
+      return;
+    }
+    if (!(await laufVerwerfen())) return;
+    const l = lauf = { id: neueNummer(), seiten: kennung, name: eigenerName(), bilder: null, gesendet: 0, ergebnis: null, fehler: "" };
+    l.treibt = true;                                          // erst die Seitenbilder, dann der Server
+    laufAnsehen();
+    laufStand(l, "Seiten werden vorbereitet …");
     try {
-      fortschritt("Seiten werden vorbereitet …");
       const bilder = [];
       for (const s of seiten) bilder.push(await pngVonSeite(s));
-      await serverWecken((t) => fortschritt(t));
-      fortschritt("Seiten werden hochgeladen …");
-      const daten = new FormData();
-      bilder.forEach((b, k) => daten.append("seiten", b, `seite_${k + 1}.png`));
-      daten.append("titel", eigener);                  // leer: der Server nimmt den Titel vom Blatt
-      daten.append("stimme", "");
-      const { auftrag } = await json("/api/lesen", { method: "POST", body: daten });
-      const verovioBereit = verovioLaden();
-      let ergebnis = null;
-      let aussetzer = 0;
-      let vorige = "";
-      while (!ergebnis) {
+      l.bilder = bilder;
+    } catch (fehler) {
+      if (lauf !== l) return;
+      lauf = null;                                            // nichts zum Fortsetzen da
+      laufZeigen();
+      if (bildschirm === l) {
+        fortschritt("", false);
+        $("#partitur-noten").innerHTML = `<p class="hinweis fehler">${textSicher(fehler.message)}</p>`;
+      } else melden(fehler.message);
+      return;
+    }
+    l.treibt = false;
+    if (lauf !== l) return;
+    await laufSichern();
+    laufTreiben(l);
+  }
+
+  async function laufSchicken(l) {
+    await serverWecken((t) => laufStand(l, t), () => lauf !== l);
+    if (lauf !== l) return;
+    laufStand(l, "Seiten werden hochgeladen …");
+    const daten = new FormData();
+    l.bilder.forEach((b, k) => daten.append("seiten", b, `seite_${k + 1}.png`));
+    daten.append("titel", l.name);                            // leer: der Server nimmt den Titel vom Blatt
+    daten.append("stimme", "");
+    daten.append("auftrag", l.id);
+    l.gesendet++;
+    await laufSichern();                                      // bricht es jetzt ab, wird erst nachgefragt, dann neu geschickt
+    const { auftrag } = await json("/api/lesen", { method: "POST", body: daten });
+    if (auftrag !== l.id) {                                   // älterer Server: vergibt die Nummer selbst
+      l.id = auftrag;
+      if (lauf === l) await laufSichern();
+    }
+  }
+
+  /** Bringt eine Erkennung bis zum Ergebnis: schicken, nachfragen, Netzausfälle überstehen. Hat der Server den
+   *  Auftrag vergessen (neu gestartet), bekommt er die Seiten noch einmal. */
+  async function laufTreiben(l) {
+    if (l.treibt || l.ergebnis) return;
+    l.treibt = true;
+    l.fehler = "";
+    l.unterbrochen = false;
+    laufStand(l, "Verbindung zum Server …");
+    verovioLaden().catch(() => { /* nebenbei; beim Öffnen gibt es dann eine Meldung */ });
+    let aussetzer = 0;
+    let vorige = "";
+    try {
+      while (lauf === l && !l.ergebnis) {
+        if (!l.gesendet) {
+          await laufSchicken(l);
+          continue;
+        }
         // Der Server antwortet, sobald sich etwas tut (spätestens nach 20 s); ältere Server sofort – dann
         // wie früher alle 2 s fragen.
         const t0 = Date.now();
         let a;
         try {
-          a = await json(`/api/auftrag/${auftrag}?warten=20`);
+          a = await json(`/api/auftrag/${l.id}?warten=20`);
           aussetzer = 0;
         } catch (f) {
-          if (f.status || ++aussetzer > 15) throw f;   // Serverantwort (z. B. 404) oder etwa 30 s kein Netz
-          fortschritt("Verbindung unterbrochen – neuer Versuch …");
-          await new Promise((r) => setTimeout(r, 2000));
+          if (f.status === 404 && l.gesendet < 3) {
+            await laufSchicken(l);
+            continue;
+          }
+          const voruebergehend = !f.status || f.status === 429 || f.status >= 500;
+          if (!voruebergehend || ++aussetzer > 15) throw f;   // etwa 30 s kein Netz
+          laufStand(l, "Verbindung unterbrochen – neuer Versuch …");
+          await pause(2000);
           continue;
         }
+        if (a.status === "fehler") throw Object.assign(new Error(a.text), { status: 500, vonVorn: true });
+        if (a.status === "fertig") {
+          l.ergebnis = a.ergebnis;
+          break;
+        }
         const stand = JSON.stringify([a.status, a.text, a.fortschritt]);
-        if (stand === vorige && Date.now() - t0 < 1000) await new Promise((r) => setTimeout(r, 2000));
+        if (stand === vorige && Date.now() - t0 < 1000) await pause(2000);
         vorige = stand;
-        if (a.status === "fehler") throw new Error(a.text);
-        if (a.status === "fertig") ergebnis = a.ergebnis;
-        else fortschritt(a.text + (a.fortschritt ? ` (${Math.round(a.fortschritt * 100)} %)` : ""));
+        laufStand(l, a.text, a.fortschritt);
       }
-      await verovioBereit;
+    } catch (f) {
+      l.fehler = f.message;
+      l.unterbrochen = !f.status;                             // kein Netz: geht von selbst weiter, siehe verbinden()
+      if (f.vonVorn) l.id = neueNummer();
+      if (f.vonVorn || f.status === 404) l.gesendet = 0;
+    } finally {
+      l.treibt = false;
+    }
+    if (lauf !== l) return;                                   // inzwischen verworfen
+    await laufSichern();
+    if (l.ergebnis && bildschirm === l) await laufOeffnen(l);
+    else {
+      laufZeigen();
+      if (l.ergebnis) melden("Die Noten sind fertig erkannt.");
+    }
+  }
+
+  async function laufOeffnen(l) {
+    if (!(await ersetzenErlaubt())) {                         // die Noten bleiben auf der Startseite liegen
+      zumStart();
+      return;
+    }
+    try {
+      laufStand(l, "Noten werden gesetzt …");
+      await verovioLaden();
+      if (lauf !== l || bildschirm !== l) { laufZeigen(); return; }
       // Titel, Stimme und Instrument stehen meist im Kopf der Seite: Der Server liest sie mit. Ein selbst
       // eingetippter Name geht vor.
-      const v = ergebnis.vorschlag || {};
+      const v = l.ergebnis.vorschlag || {};
       const instrument = Instrumente.LISTE.some((i) => i.id === v.instrument) ? v.instrument : "b";
       oeffnen({
-        musicxml: ergebnis.musicxml, takte: ergebnis.takte, bilder,
-        meta: { titel: eigener || v.titel || "Neues Stück", stimme: v.stimme || "", instrument, komponist: "" },
-        quelle: { art: "scan", auftrag },
+        musicxml: l.ergebnis.musicxml, takte: l.ergebnis.takte, bilder: l.bilder,
+        meta: { titel: l.name || v.titel || "Neues Stück", stimme: v.stimme || "", instrument, komponist: "" },
+        quelle: { art: "scan", auftrag: l.id },
       });
       P.geaendert = true;
-      if (!eigener && v.titel) {                      // gleich zeigen, nicht erst nach dem Speichern auf dem Gerät
+      lauf = null;
+      laufZeigen();
+      const dieselben = l.seiten === JSON.stringify(fertigeSeiten().map((s) => [s.id, s.einstellungenGenutzt]));
+      if (!l.name && v.titel && dieselben && !eigenerName()) {   // gleich zeigen, nicht erst nach dem Speichern
         $("#pdf-name").value = v.titel;
         $("#pdf-name").dispatchEvent(new Event("change"));
       }
-      const gelesen = [!eigener && v.titel ? `„${v.titel}“` : "", v.stimme || ""].filter(Boolean).join(" – ");
+      const gelesen = [!l.name && v.titel ? `„${v.titel}“` : "", v.stimme || ""].filter(Boolean).join(" – ");
       if (gelesen) melden(`Vom Blatt gelesen: ${gelesen}. Ändern kannst du das beim Speichern.`);
       await merken();
+      await laufSichern();                                    // erst jetzt darf das Zwischenlager leer werden
     } catch (fehler) {
-      fortschritt("", false);
-      $("#partitur-noten").innerHTML = `<p class="hinweis fehler">${textSicher(fehler.message)}</p>`;
+      l.fehler = fehler.message;
+      laufZeigen();
     }
+  }
+
+  /** Erkennung abbrechen oder ihr ungeöffnetes Ergebnis wegwerfen (mit Rückfrage). false: doch nicht. */
+  async function laufVerwerfen() {
+    const l = lauf;
+    if (!l) return true;
+    if (!l.fehler && !(await fragen(l.ergebnis ? "Die fertig erkannten Noten sind noch nicht geöffnet. Trotzdem wegwerfen?"
+                                               : "Die laufende Notenerkennung abbrechen?"))) return false;
+    if (lauf === l) {
+      lauf = null;
+      await laufSichern();
+      laufZeigen();
+    }
+    if (l.gesendet) anfrage(`/api/auftrag/${l.id}`, { method: "DELETE" }).catch(() => { /* dann läuft sie eben zu Ende */ });
+    return true;
+  }
+
+  /** Beim Start der App: eine Erkennung von vorhin wieder aufnehmen. */
+  async function laufLaden() {
+    const e = await vorgang("meta", "readonly", (s) => s.get("erkennung"));
+    if (!e || !e.bilder || lauf) return;
+    lauf = e;
+    laufZeigen();
+    if (!e.fehler || e.unterbrochen) laufTreiben(e);
+  }
+
+  /** Das Gerät merkt sich nur ein Stück. Steckt darin Handarbeit, die nicht in der Bibliothek ist, vorher fragen. */
+  async function ersetzenErlaubt() {
+    const e = P.doc ? P : await vorgang("meta", "readonly", (s) => s.get("partitur"));
+    if (!e || !e.handarbeit) return true;
+    return fragen(`In „${(e.meta && e.meta.titel) || "Ohne Titel"}“ sind Korrekturen, die noch nicht in der Bibliothek gespeichert sind. `
+      + "Beim Öffnen des anderen Stücks gehen sie verloren. Trotzdem öffnen?");
   }
 
   /** Der Name, den der Nutzer selbst eingetippt hat – "" beim vorbelegten „Noten 10.11.2026“. */
@@ -262,10 +452,12 @@ const Partitur = (() => {
     P.anzeige = { nach: P.meta.instrument, oktave: "auto" };
     P.rueckgaengig = [];
     P.geaendert = false;
+    P.handarbeit = false;
+    bildschirm = P;
     NotenXML.titelSetzen(P.doc, P.meta.titel, P.meta.stimme);
     $("#partitur-titel").textContent = P.meta.titel || "Partitur";
     fortschritt("", false);
-    $("#partitur-werkzeuge").classList.remove("versteckt");
+    $("#partitur").classList.remove("ohne-noten");
     zeigen("#partitur");
     zeichnen();
   }
@@ -585,7 +777,7 @@ const Partitur = (() => {
     NotenXML.vorzeichenTakt(m, z.fifths);
     NotenXML.faulenzerAktualisieren(P.doc);          // Wiederholungen folgen dem geänderten Vortakt
     P.bestaetigt.delete(editorTakt);
-    P.geaendert = true;
+    P.geaendert = P.handarbeit = true;
     zeichnen();
     editorZeichnen();
     merken();
@@ -609,7 +801,7 @@ const Partitur = (() => {
     P.bestaetigt = new Set(Array.from(P.bestaetigt).map((n) => ergebnis.karte.get(n)).filter((n) => n !== undefined));
     editorTakt = ergebnis.nr;
     editorAuswahl = 0;
-    P.geaendert = true;
+    P.geaendert = P.handarbeit = true;
     zeichnen();
     editorZeichnen();
     merken();
@@ -621,7 +813,7 @@ const Partitur = (() => {
     P.rueckgaengig.push(NotenXML.alsText(P.doc));
     if (P.rueckgaengig.length > 50) P.rueckgaengig.shift();
     aktion();
-    P.geaendert = true;
+    P.geaendert = P.handarbeit = true;
     zeichnen();
     editorZeichnen();
     merken();
@@ -766,7 +958,7 @@ const Partitur = (() => {
     });
     $("#takt-richtig").addEventListener("click", () => {
       P.bestaetigt.add(editorTakt);
-      P.geaendert = true;
+      P.geaendert = P.handarbeit = true;
       markieren();
       pruefLeiste();
       merken();
@@ -1036,7 +1228,7 @@ const Partitur = (() => {
         await anfrage(`/api/bibliothek/${antwort.id}/seiten`, { method: "POST", body: daten });
       }
       P.quelle = { art: "bibliothek", id: antwort.id };
-      P.geaendert = false;
+      P.geaendert = P.handarbeit = false;
       await merken();
       melden("In der Bibliothek gespeichert.");
     } catch (fehler) {
@@ -1046,6 +1238,7 @@ const Partitur = (() => {
 
   let bibliotheksListe = [];
   async function bibliothekOeffnen() {
+    bildschirm = null;
     zeigen("#bibliothek");
     const feld = $("#bibliothek-liste");
     if (!server().adresse) {
@@ -1089,12 +1282,13 @@ const Partitur = (() => {
   }
 
   async function stueckLaden(sid) {
-    zeigen("#partitur");
-    $("#partitur-noten").innerHTML = "";
-    $("#partitur-werkzeuge").classList.add("versteckt");
-    fortschritt("Stück wird geladen …", true, "");
+    if (!(await ersetzenErlaubt())) return;
+    const ich = { stueck: sid };
+    warteseite(ich, "Partitur");
+    fortschritt("Stück wird geladen …");
     try {
       const [daten] = await Promise.all([json("/api/bibliothek/" + encodeURIComponent(sid)), verovioLaden()]);
+      if (bildschirm !== ich) return;                         // inzwischen zurückgegangen
       oeffnen({
         musicxml: daten.musicxml, takte: daten.takte || [], bilder: [],
         bestaetigt: (daten.takte || []).filter((t) => t.bestaetigt).map((t) => t.nr),
@@ -1102,6 +1296,7 @@ const Partitur = (() => {
       });
       await merken();
     } catch (fehler) {
+      if (bildschirm !== ich) return;
       fortschritt("", false);
       $("#partitur-noten").innerHTML = `<p class="hinweis fehler">${textSicher(fehler.message)}</p>`;
     }
@@ -1128,7 +1323,7 @@ const Partitur = (() => {
     if (!P.doc) return;
     const eintrag = { musicxml: NotenXML.alsText(P.doc), takte: Array.from(P.takte.values()),
                       bestaetigt: Array.from(P.bestaetigt), meta: P.meta, quelle: P.quelle, bilder: P.bilder,
-                      anzeige: P.anzeige, geaendert: P.geaendert };
+                      anzeige: P.anzeige, geaendert: P.geaendert, handarbeit: P.handarbeit };
     await vorgang("meta", "readwrite", (s) => s.put(eintrag, "partitur"));
   }
 
@@ -1140,6 +1335,7 @@ const Partitur = (() => {
               bestaetigt: e.bestaetigt });
     P.anzeige = e.anzeige || P.anzeige;
     P.geaendert = !!e.geaendert;
+    P.handarbeit = !!e.handarbeit;
     zeichnen();
     return true;
   }
@@ -1148,10 +1344,14 @@ const Partitur = (() => {
     spieler.stoppen();
     $("#knopf-abspielen").textContent = "▶ Abspielen";
     if ($("#dialog-takt").open) $("#dialog-takt").close();
+    if (bildschirm !== P) {                           // Warteseite: P ist noch das vorige Stück
+      if (bildschirm && bildschirm.stueck) bibliothekOeffnen();
+      else zumStart();                                // die Erkennung läuft weiter
+      return;
+    }
     if (P.quelle && P.quelle.art === "bibliothek" && !P.geaendert) { bibliothekOeffnen(); return; }
     if (P.geaendert && P.doc && !(await fragen("Die Änderungen sind noch nicht in der Bibliothek gespeichert. Trotzdem zurück? (Sie bleiben auf diesem Gerät erhalten.)"))) return;
-    zeigen("#start");
-    letzteZeigen();
+    zumStart();
   }
 
   /* ---------- Einstellungen ---------- */
@@ -1195,7 +1395,13 @@ const Partitur = (() => {
     });
     $("#knopf-bibliothek").addEventListener("click", bibliothekOeffnen);
     $("#partitur-zurueck").addEventListener("click", zurueck);
-    $("#bibliothek-zurueck").addEventListener("click", () => zeigen("#start"));
+    $("#bibliothek-zurueck").addEventListener("click", zumStart);
+    $("#knopf-erkennung").addEventListener("click", laufAnsehen);
+    $("#erkennung-verwerfen").addEventListener("click", laufVerwerfen);
+    // Nach einem Netzausfall von selbst weitermachen: wenn das Netz wieder da ist oder die App wieder nach vorn kommt
+    const fortsetzen = () => { if (!document.hidden && lauf && lauf.unterbrochen) laufTreiben(lauf); };
+    window.addEventListener("online", fortsetzen);
+    document.addEventListener("visibilitychange", fortsetzen);
     $("#bibliothek-suche").addEventListener("input", bibliothekZeichnen);
     $("#partitur-noten").addEventListener("click", taktAusKlick);
     $("#knopf-abspielen").addEventListener("click", abspielen);
@@ -1239,5 +1445,5 @@ const Partitur = (() => {
   }
 
   return { verbinden, workerAntwort, workerAbbruch, wiederherstellen, einstellungenFuellen, serverFelderMerken,
-           letzteZeigen, _P: P, _abspielNoten: () => notenZumAbspielen().noten, _spieler: spieler };
+           letzteZeigen, laufLaden, _P: P, _abspielNoten: () => notenZumAbspielen().noten, _spieler: spieler };
 })();

@@ -69,7 +69,7 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     pruefen(leinwand.sichtbar && leinwand.b > 50, `Original-Ausschnitt ${leinwand.b}×${leinwand.h} px`);
     const vorher = await s.textContent("#takt-gruende");
     await s.click("#takt-noten .notenchip >> nth=0");
-    await s.click("#takt-werkzeug [data-wert=whole]");
+    await s.click(`#takt-werkzeug [data-wert=${chips[0].startsWith("Ganze") ? "half" : "whole"}]`);
     await s.waitForTimeout(300);
     const nachher = await s.textContent("#takt-gruende");
     pruefen(nachher !== vorher && /Zu lang|Zu kurz|passt/.test(nachher), "Nach Änderung des Notenwerts: " + nachher.slice(0, 80));
@@ -168,7 +168,9 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     await s.waitForSelector("#partitur-noten svg", { timeout: 30000 });
     const offenGeladen = await s.$$eval("rect.takt-hinterlegung.unsicher", (l) => l.length);
     pruefen(offenGeladen === offenNachher, `Aus der Bibliothek geöffnet, bestätigte Takte bleiben bestätigt (${offenGeladen} markiert)`);
-    await s.click("#knopf-pruefen-weiter");
+    // sind schon alle markierten Takte bestätigt, gibt es keine Prüfleiste mehr: dann irgendeinen Takt antippen
+    if (await s.isVisible("#knopf-pruefen-weiter")) await s.click("#knopf-pruefen-weiter");
+    else await s.evaluate(() => document.querySelectorAll("#partitur-noten g.measure")[2].dispatchEvent(new MouseEvent("click", { bubbles: true })));
     await s.waitForSelector("#dialog-takt[open]");
     await s.waitForTimeout(800);
     const bildDa = await s.$eval("#takt-original", (c) => !c.classList.contains("versteckt") && c.width > 50);

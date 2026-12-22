@@ -29,10 +29,10 @@ async function warteBisFertig(seite, anzahl, ms = 240000) {
   }, anzahl, { timeout: ms });
 }
 
-(async () => {
-  const browser = await chromium.launch();
-  try {
-    // ---------- 1. Normaler Ablauf ----------
+// Vier unabhängige Teile, jeder in einem eigenen Browser-Profil – sie laufen nebeneinander.
+const TEILE = [
+  // ---------- 1. Normaler Ablauf ----------
+  async (browser) => {
     const k = await kontext(browser);
     const s = await k.newPage();
     s.on("pageerror", (e) => ergebnis.push("JS-FEHLER " + e.message));
@@ -113,8 +113,9 @@ async function warteBisFertig(seite, anzahl, ms = 240000) {
     await s.waitForTimeout(300);
     pruefen((await s.$$(".seite")).length === 0 && await s.isVisible("#leer"), "Neues Stück beginnen leert die Liste");
     await k.close();
-
-    // ---------- 2. Speicherfehler -> automatisch 200 dpi ----------
+  },
+  // ---------- 2. Speicherfehler -> automatisch 200 dpi ----------
+  async (browser) => {
     const k2 = await kontext(browser);
     const s2 = await k2.newPage();
     await testWorker(s2, true);
@@ -125,8 +126,9 @@ async function warteBisFertig(seite, anzahl, ms = 240000) {
     const st2 = await s2.textContent(".seite .status");
     pruefen(st2.includes("200 dpi"), "Speicherfehler bei 300 dpi -> automatisch mit 200 dpi: " + st2);
     await k2.close();
-
-    // ---------- 3. Echter Worker ohne Internetzugang zu Pyodide: verständliche Fehlermeldung ----------
+  },
+  // ---------- 3. Echter Worker ohne Internetzugang zu Pyodide: verständliche Fehlermeldung ----------
+  async (browser) => {
     const k3 = await kontext(browser);
     const s3 = await k3.newPage();
     await s3.goto(BASIS);
@@ -134,8 +136,9 @@ async function warteBisFertig(seite, anzahl, ms = 240000) {
     pruefen(true, "Ohne Pyodide-Zugang: " + (await s3.textContent("#laden-text")).slice(0, 110) + " …");
     await s3.screenshot({ path: path.join(AUSGABE, "08_startfehler.png") });
     await k3.close();
-
-    // ---------- 4. Service Worker (Offline-Zwischenspeicher) ----------
+  },
+  // ---------- 4. Service Worker (Offline-Zwischenspeicher) ----------
+  async (browser) => {
     const k4 = await browser.newContext({ ...devices["iPhone 13"], serviceWorkers: "allow" });
     const s4 = await k4.newPage();
     await testWorker(s4);
@@ -154,11 +157,13 @@ async function warteBisFertig(seite, anzahl, ms = 240000) {
     await s4.reload();
     pruefen(await s4.isVisible("h1"), "App startet offline (aus dem Zwischenspeicher)");
     await k4.close();
-  } catch (fehler) {
-    ergebnis.push("ABBRUCH: " + fehler.message);
-  } finally {
-    await browser.close();
-    console.log(ergebnis.join("\n"));
-    if (!ergebnis.length || ergebnis.some((z) => /^(FEHLER|JS-FEHLER|ABBRUCH)/.test(z))) process.exitCode = 1;
-  }
+  },
+];
+
+(async () => {
+  const browser = await chromium.launch();
+  await Promise.all(TEILE.map((teil, i) => teil(browser).catch((fehler) => ergebnis.push(`ABBRUCH in Teil ${i + 1}: ${fehler.message}`))));
+  await browser.close();
+  console.log(ergebnis.join("\n"));
+  if (!ergebnis.length || ergebnis.some((z) => /^(FEHLER|JS-FEHLER|ABBRUCH)/.test(z))) process.exitCode = 1;
 })();

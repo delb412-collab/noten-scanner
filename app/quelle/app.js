@@ -24,6 +24,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   await laden();
   zeichnen();
   Partitur.letzteZeigen();
+  Partitur.laufLaden();
   workerStarten();
   installHinweis();
   if ("serviceWorker" in navigator) {
