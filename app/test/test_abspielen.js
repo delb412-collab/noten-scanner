@@ -1,5 +1,5 @@
 // Browsertest: Abspielen – Tempo vom Blatt und Tempowechsel, Metronom und Vorzählen (auch mit Auftakt), Tempo ändern
-// während des Spielens, lange Stücke werden nach und nach eingeplant, der Bildschirm bleibt an.
+// während des Spielens, Haltebögen und Vorschläge, lange Stücke werden nach und nach eingeplant, der Bildschirm bleibt an.
 // Aufruf: node test_abspielen.js [app-url]   (App vorher bauen und app/test/server.py starten)
 const { chromium, devices } = require("playwright");
 const fs = require("fs");
@@ -194,6 +194,41 @@ const rund = (l) => l.map((x) => Math.round(x * 100) / 100).join(" ");
     z = await s.evaluate(() => ({ knoten: Partitur._spieler.knoten.size, wach: window.wach.jetzt, leiste: !document.querySelector("#spiel-leiste").classList.contains("versteckt"),
       markiert: document.querySelectorAll("#partitur-noten .spielt").length, knopf: document.querySelector("#knopf-abspielen").textContent }));
     pruefen(z.knoten === 0 && z.wach === 0 && !z.leiste && !z.markiert && z.knopf === "▶ Abspielen", "Stopp räumt alles auf, Bildschirm darf wieder ausgehen");
+
+    // ---------- Haltebögen (ein langer Ton) und Vorschläge (kurz vor dem Schlag) ----------
+    const bogen = (n, ...arten) => n.replace("<type>", arten.map((a) => `<tie type="${a}"/>`).join("") + "<type>")
+      .replace("</note>", `<notations>${arten.map((a) => `<tied type="${a}"/>`).join("")}</notations></note>`);
+    const vorschlag = (schritt) => `<note><grace/><pitch><step>${schritt}</step><octave>5</octave></pitch><voice>1</voice><type>16th</type></note>`;
+    await laden(stueck([viertel("CD") + bogen(note("E", 2), "start"), bogen(note("E", 4), "stop", "start"), bogen(note("E", 1), "stop") + viertel("FGA"),
+      vorschlag("D") + vorschlag("E") + note("F", 2) + vorschlag("G") + note("A", 2)]));
+    const gehoert = (nr) => s.evaluate(async (n) => {             // alle Töne auf einmal einplanen lassen und mitschreiben
+      const sp = Partitur._spieler, toene = [];
+      sp.ton = (f, start, dauer, l) => {
+        toene.push(["C", "", "D", "", "E", "F", "", "G", "", "A", "", "B"][(Math.round(69 + 12 * Math.log2(f / 440)) + 120) % 12]
+          + " " + (start - sp.nullpunkt).toFixed(2) + "+" + dauer.toFixed(2));
+        Spieler.prototype.ton.call(sp, f, start, dauer, l);
+      };
+      Spieler.VORAUS = 60;
+      if (n === null) document.querySelector("#knopf-abspielen").click();
+      else {
+        document.querySelectorAll("#partitur-noten g.measure")[n].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        document.querySelector("#takt-abspielen").click();
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      document.querySelector("#knopf-abspielen").click();
+      delete sp.ton;
+      Spieler.VORAUS = 2.5;
+      return toene.join(" | ");
+    }, nr);
+    let ton = await gehoert(null);
+    pruefen(ton === "C 0.00+0.60 | D 0.60+0.60 | E 1.20+4.20 | F 5.40+0.60 | G 6.00+0.60 | A 6.60+0.44 | D 7.04+0.08 | E 7.12+0.08 | F 7.20+1.12 | G 8.32+0.08 | A 8.40+1.20",
+      "Haltebogen über drei Takte ist ein Ton, Vorschläge kommen vor dem Schlag: " + ton);
+    d = await daten();
+    pruefen(d.zeiten.length === 13 && rund(d.takte) === "0 2.4 4.8 7.2", `im Notenbild leuchten trotzdem alle ${d.zeiten.length} Noten`);
+    ton = await gehoert(1);
+    pruefen(ton.startsWith("E 2.40+3.00 | F 5.40"), "Einstieg mitten im Bogen: " + ton.slice(0, 27));
+    ton = await gehoert(3);
+    pruefen(ton.startsWith("D 7.04+0.08 | E 7.12+0.08 | F 7.20"), "Einstieg bei einem Takt mit Vorschlägen: " + ton.slice(0, 41));
 
     // ---------- bis zum Schluss, dann von selbst zurück; Neuladen behält das Tempo ----------
     await laden(stueck([viertel("CDEF")]));

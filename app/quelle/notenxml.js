@@ -1146,7 +1146,8 @@ const NotenXML = (() => {
   }
 
   /** Je Spielblock (Liste wie spielBloecke), Längen in Vierteln: laenge eines Takts nach der Taktart, wirkliche dauer
-   *  des Blocks, Zählzeit, Tempo in Vierteln je Minute (null: steht nicht da) und ob es ein Auftakt sein kann. Eine Tempoangabe in der hinteren Hälfte eines Takts gilt ab dem nächsten. */
+   *  des Blocks, Zählzeit, Tempo in Vierteln je Minute (null: steht nicht da) und ob es ein Auftakt sein kann.
+   *  Eine Tempoangabe in der hinteren Hälfte eines Takts gilt ab dem nächsten. */
   function zeitmass(doc, bloecke) {
     const alle = takte(doc);
     let beats = 4, beatType = 4, tempo = null, erstes = null, danach = null;

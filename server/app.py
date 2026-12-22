@@ -470,8 +470,7 @@ async def stueck_seiten(sid: str, request: Request, seiten: list[UploadFile] = F
     pruefen(request)
     daten = await _seiten_lesen(seiten, nur_png=True)
     try:
-        meta, musicxml = ablage().laden(sid)
-        eintrag = ablage().speichern({"seiten": len(daten)}, musicxml, daten, sid)
+        eintrag = ablage().speichern({"seiten": len(daten)}, None, daten, sid)
     except KeyError:
         raise HTTPException(404, "Stück nicht gefunden")
     return {"ok": True, "eintrag": eintrag}

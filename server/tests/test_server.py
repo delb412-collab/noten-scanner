@@ -564,6 +564,7 @@ def test_zwei_bearbeiter(client):
     # Seitenbilder nachreichen ändert die Änderungszeit: Die App bekommt den neuen Stand gesagt
     time.sleep(1.1)
     seiten = client.post(f"/api/bibliothek/{sid}/seiten", headers=KOPF, files=[("seiten", ("s.png", PNG, "image/png"))]).json()
+    assert client.get(f"/api/bibliothek/{sid}", headers=KOPF).json()["musicxml"] == "<x>3</x>"       # Noten unberührt
     assert speichern(seiten["eintrag"]["geaendert"], "<x>4</x>", sid).status_code == 200
 
 

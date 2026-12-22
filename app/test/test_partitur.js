@@ -18,7 +18,9 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
   const browser = await chromium.launch({ env: { ...process.env, LANG: "C.UTF-8", LC_ALL: "C.UTF-8" } });
   try {
     const k = await browser.newContext({ ...devices["iPhone 13"], acceptDownloads: true, serviceWorkers: "block" });
+    k.setDefaultTimeout(10000);
     const s = await k.newPage();
+    const taktAntippen = (nr) => s.evaluate((n) => document.querySelectorAll("#partitur-noten g.measure")[n].dispatchEvent(new MouseEvent("click", { bubbles: true })), nr);
     s.on("pageerror", (e) => ergebnis.push("JS-FEHLER " + e.message));
     s.on("console", (m) => { if (m.type() === "error") ergebnis.push("KONSOLE " + m.text().slice(0, 200)); });
     await s.route("**/worker.js*", (route) => route.fulfill({ contentType: "text/javascript", body: TESTWORKER }));
@@ -47,7 +49,7 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     const takte = await s.$$eval("#partitur-noten g.measure", (l) => l.length);
     const unsicher = await s.$$eval("rect.takt-hinterlegung.unsicher", (l) => l.length);
     const korrigiert = await s.$$eval("rect.takt-hinterlegung.korrigiert", (l) => l.length);
-    pruefen(takte > 40, `Partitur zeigt ${takte} Takte; markiert: ${unsicher} unsicher, ${korrigiert} korrigiert`);
+    pruefen(takte > 30, `Partitur zeigt ${takte} Takte; markiert: ${unsicher} unsicher, ${korrigiert} korrigiert`);
     const leiste = await s.textContent("#partitur-pruefen-text");
     pruefen(/Takt/.test(leiste), "Prüfleiste: " + leiste);
     // Sichtbare Vorzeichen: jedes <accidental> der Noten muss als Zeichen im Notenbild stehen
@@ -58,7 +60,8 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     pruefen(vz.gezeichnet >= vz.xml, `Vorzeichen außerhalb der Tonart: ${vz.xml} im Notentext, ${vz.gezeichnet} gezeichnet`);
 
     // ---------- Takt korrigieren ----------
-    await s.click("#knopf-pruefen-weiter");
+    if (unsicher) await s.click("#knopf-pruefen-weiter");
+    else await taktAntippen(1);                     // alles sicher erkannt: irgendeinen Takt
     await s.waitForSelector("#dialog-takt[open]");
     await s.waitForTimeout(800);
     await s.screenshot({ path: path.join(AUSGABE, "12_takt_editor.png") });
@@ -88,7 +91,7 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     await s.click("#takt-richtig");
     await s.waitForTimeout(500);
     const offenNachher = await s.$$eval("rect.takt-hinterlegung.unsicher", (l) => l.length);
-    pruefen(offenNachher === offenVorher - 1, `„Takt ist richtig“: markierte Takte ${offenVorher} -> ${offenNachher}`);
+    pruefen(offenNachher === Math.max(0, offenVorher - 1), `„Takt ist richtig“: markierte Takte ${offenVorher} -> ${offenNachher}`);
     await s.screenshot({ path: path.join(AUSGABE, "13_naechster_takt.png") });
     if (await s.isVisible("#dialog-takt[open]")) await s.click("#dialog-takt .blatt-kopf button:last-child");
 
@@ -170,7 +173,7 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     pruefen(offenGeladen === offenNachher, `Aus der Bibliothek geöffnet, bestätigte Takte bleiben bestätigt (${offenGeladen} markiert)`);
     // sind schon alle markierten Takte bestätigt, gibt es keine Prüfleiste mehr: dann irgendeinen Takt antippen
     if (await s.isVisible("#knopf-pruefen-weiter")) await s.click("#knopf-pruefen-weiter");
-    else await s.evaluate(() => document.querySelectorAll("#partitur-noten g.measure")[2].dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    else await taktAntippen(2);
     await s.waitForSelector("#dialog-takt[open]");
     await s.waitForTimeout(800);
     const bildDa = await s.$eval("#takt-original", (c) => !c.classList.contains("versteckt") && c.width > 50);

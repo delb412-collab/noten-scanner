@@ -820,15 +820,17 @@ const Partitur = (() => {
     if (meldung) melden(meldung);
   }
 
-  /* Textangaben und Studierzeichen eines Takts: ansehen, löschen, hinzufügen. */
+  /* Textangaben und Studierzeichen eines Takts: ansehen, löschen, hinzufügen. false: Es war nichts zu ändern. */
   function textAendern(aktion) {
-    P.rueckgaengig.push(NotenXML.alsText(P.doc));
+    const vorher = NotenXML.alsText(P.doc);
+    if (aktion() === false) return false;
+    P.rueckgaengig.push(vorher);
     if (P.rueckgaengig.length > 50) P.rueckgaengig.shift();
-    aktion();
     P.geaendert = P.handarbeit = true;
     zeichnen();
     editorZeichnen();
     merken();
+    return true;
   }
 
   const SPRUNG_BEDEUTUNG = { segno: "Ziel für D.S.", coda: "hier beginnt die Coda", zurCoda: "von hier zur Coda (nach D.S./D.C.)",
@@ -866,8 +868,7 @@ const Partitur = (() => {
         laenger.textContent = "+1 Takt";
         laenger.setAttribute("aria-label", `${t.text} einen Takt länger`);
         laenger.addEventListener("click", () => {
-          let ok = false;
-          textAendern(() => { ok = NotenXML.gabelVerlaengern(t.el); });
+          const ok = textAendern(() => !!NotenXML.gabelVerlaengern(t.el));
           textListeZeichnen();
           melden(ok ? "Gabel um einen Takt verlängert" : "Danach folgt kein Takt mehr");
         });
@@ -1148,7 +1149,7 @@ const Partitur = (() => {
         const w = vrv.getMIDIValuesForElement(id);
         if (!w || w.pitch === undefined) continue;
         const lang = (w.duration * verovioTempo) / 60000;
-        b.noten.push({ id, q: e.qstamp - b.t, lang, midi: w.pitch + verschiebung });
+        b.noten.push({ id, note: id, q: e.qstamp - b.t, lang, midi: w.pitch + verschiebung, ...spielweise(id) });
         schluss = Math.max(schluss, e.qstamp + lang);
       }
     }
@@ -1157,6 +1158,7 @@ const Partitur = (() => {
     const tempo = tempoLesen(bloecke);
     linear.forEach((b, i) => {                      // hinter dem Schlusstakt fängt keiner mehr an: seine Länge steht in den Noten
       b.laenge = i + 1 < linear.length ? linear[i + 1].t - b.t : Math.max(schluss - b.t, passend ? tempo.mass[i].dauer : 0);
+      vorschlaegeOrdnen(b.noten);
     });
     // Faulenzer: Verovio spielt Wiederholungstakte nicht – die Noten des Vortakts dort einsetzen
     for (let i = 1; i < linear.length; i++) {
@@ -1168,7 +1170,7 @@ const Partitur = (() => {
     // Lautstärke: Dynamik (p, mf, f …) und Gabeln, in der Reihenfolge des Notenbilds
     const pegel = passend ? NotenXML.pegelVerlauf(NotenXML.lautstaerkeAngaben(P.doc, bloecke), linear.map((b) => b.laenge)) : null;
     const noten = [], schlaege = [], takteZeit = [];
-    const weisen = new Map();
+    const gebunden = haltebogen();
     let zeit = 0;
     for (const i of folge) {
       const b = linear[i];
@@ -1176,11 +1178,12 @@ const Partitur = (() => {
       const viertel = 60 / (tempo.jetzt * tempo.schlag.viertel * (passend ? tempo.faktoren[i] : 1));      // Sekunden
       const fehlt = mass.auftakt ? Math.max(0, mass.laenge - b.laenge) : 0;                              // vor dem Auftakt
       takteZeit.push({ id: b.id, t: zeit, dauer: b.laenge * viertel, viertel, mass, fehlt });
-      for (const x of b.noten) {
-        if (!weisen.has(x.id)) weisen.set(x.id, spielweise(x.id));
-        const eintrag = { id: x.id, midi: x.midi, zeit: zeit + x.q * viertel, dauer: Math.max(0.05, x.lang * viertel), ...weisen.get(x.id) };
-        const f = pegel ? pegel(i, x.q) : 1;
+      for (const { q, lang, davor, vorschlag, ...x } of b.noten) {
+        const eintrag = { ...x, zeit: zeit + q * viertel, dauer: Math.max(0.05, lang * viertel) };
+        if (gebunden.has(x.note)) eintrag.bindung = gebunden.get(x.note);
+        const f = pegel ? pegel(i, q) : 1;
         if (Math.abs(f - 1) > 0.005) eintrag.lautstaerke = (eintrag.lautstaerke || 0.22) * f;
+        if (vorschlag) vorziehen(eintrag, davor, noten);
         noten.push(eintrag);
       }
       for (let q = 0; q < fehlt + b.laenge - 0.01; q += mass.schlag.viertel) {
@@ -1190,6 +1193,46 @@ const Partitur = (() => {
     }
     noten.sort((a, b) => a.zeit - b.zeit);
     return { noten, schlaege, takteZeit };
+  }
+
+  /** Haltebögen im Notenbild: Kennung der zweiten Note -> Kennung der ersten. */
+  function haltebogen() {
+    const aus = new Map();
+    for (const g of document.querySelectorAll("#partitur-noten g.tie[id]")) {
+      const { startid, endid } = angaben(g.id);
+      if (startid && endid) aus.set(endid.replace("#", ""), startid.replace("#", ""));
+    }
+    return aus;
+  }
+
+  /** Vorschläge (noten eines Takts, nach q geordnet): Verovio zieht ihre Zeit der Hauptnote ab, ohne Strich durch den
+   *  Vorschlag sogar die Hälfte. Bläser spielen sie kurz vor dem Schlag: Die Hauptnote bekommt ihren Platz zurück, die
+   *  Vorschläge stehen danach auf ihrem Schlag, und davor sagt, der wievielte sie sind (1 = unmittelbar davor). */
+  function vorschlaegeOrdnen(noten) {
+    for (let i = 0; i < noten.length; i++) {
+      if (!noten[i].vorschlag) continue;
+      let k = i + 1;
+      while (k < noten.length && noten[k].vorschlag) k++;
+      const gruppe = noten.slice(i, k);
+      const ende = gruppe[gruppe.length - 1].q + gruppe[gruppe.length - 1].lang;
+      const haupt = noten.slice(k).filter((x) => Math.abs(x.q - ende) < 0.02);        // leer: Pause oder Taktende
+      const geliehen = haupt.length && (gruppe[0].vorschlag === "acc" || gruppe[0].q < 0.001);
+      const schlag = geliehen ? gruppe[0].q : haupt.length ? haupt[0].q : ende;
+      for (const x of haupt) { x.lang += x.q - schlag; x.q = schlag; }
+      const stellen = [...new Set(gruppe.map((x) => x.q))];                          // ein Akkord ist ein Vorschlag
+      for (const x of gruppe) { x.davor = stellen.length - stellen.indexOf(x.q); x.q = schlag; }
+      i = k - 1;
+    }
+  }
+
+  /** Einen Vorschlag vor seinen Schlag legen. Die Zeit geht der Note davor ab, höchstens ihre Hälfte. */
+  function vorziehen(eintrag, davor, noten) {
+    const vorher = noten[noten.length - 1];
+    if (vorher && vorher.zu === eintrag.zeit) eintrag.dauer = vorher.dauer;            // der nächste derselben Gruppe
+    else eintrag.dauer = Math.min(0.08, vorher ? (eintrag.zeit - vorher.zeit) / 2 / davor : 0.08);
+    eintrag.zu = eintrag.zeit;                      // gehört zu diesem Schlag: beim Einstieg dort mitspielen
+    eintrag.zeit -= davor * eintrag.dauer;
+    for (const x of noten.slice(-6)) if (x.zeit < eintrag.zeit - 0.001) x.dauer = Math.min(x.dauer, eintrag.zeit - x.zeit);
   }
 
   // Artikulation beim Abspielen: Staccato/Keil kürzer, Akzent/Marcato lauter (MEI-Namen von Verovio)
@@ -1203,15 +1246,21 @@ const Partitur = (() => {
     if (akkord) artics.push(...Array.from(akkord.children).filter((c) => c.classList.contains("artic")));
     const ergebnis = {};
     for (const a of artics) {
-      let attr = {};
-      try { attr = vrv.getElementAttr(a.id) || {}; if (typeof attr === "string") attr = JSON.parse(attr); } catch (_) { attr = {}; }
-      for (const name of String(attr.artic || "").split(/\s+/)) Object.assign(ergebnis, SPIELWEISE[name] || {});
+      for (const name of String(angaben(a.id).artic || "").split(/\s+/)) Object.assign(ergebnis, SPIELWEISE[name] || {});
     }
-    // Kreuzkopf (Stampfen, Klatschen): ein Geräusch statt eines Tons
-    let kopf = {};
-    try { kopf = vrv.getElementAttr(id) || {}; if (typeof kopf === "string") kopf = JSON.parse(kopf); } catch (_) { kopf = {}; }
-    if (kopf["head.shape"] === "x") ergebnis.geraeusch = true;
+    const kopf = angaben(id);
+    if (kopf["head.shape"] === "x") ergebnis.geraeusch = true;      // Kreuzkopf (Stampfen, Klatschen)
+    const vorschlag = kopf.grace || (akkord && angaben(akkord.id).grace);
+    if (vorschlag) ergebnis.vorschlag = vorschlag;                  // „unacc“: Strich durch das Fähnchen, „acc“: ohne
     return ergebnis;
+  }
+
+  /** Angaben eines Elements im Notenbild, wie Verovio sie kennt (MEI). */
+  function angaben(id) {
+    try {
+      const a = vrv.getElementAttr(id) || {};
+      return typeof a === "string" ? JSON.parse(a) : a;
+    } catch (_) { return {}; }
   }
 
   function markierungLoeschen() {

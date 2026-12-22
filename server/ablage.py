@@ -34,10 +34,11 @@ class Ablage:
     def laden(self, sid: str) -> tuple[dict, str]: ...
     def seite(self, sid: str, k: int) -> bytes: ...
 
-    def speichern(self, meta: dict, musicxml: str, seiten: list[bytes] | None, sid: str | None = None,
+    def speichern(self, meta: dict, musicxml: str | None, seiten: list[bytes] | None, sid: str | None = None,
                   takte: list | None = None, stand: str = "") -> dict:
-        """Rückgabe: der Eintrag in der Liste. stand: „geaendert“ der Fassung, die der Nutzer bearbeitet hat – ist
-        inzwischen eine andere gespeichert, kommt Veraltet (ohne Angabe wird überschrieben)."""
+        """Rückgabe: der Eintrag in der Liste. Was None ist, bleibt beim vorhandenen Stück, wie es ist. stand:
+        „geaendert“ der Fassung, die der Nutzer bearbeitet hat – ist inzwischen eine andere gespeichert, kommt
+        Veraltet (ohne Angabe wird überschrieben)."""
 
     def loeschen(self, sid: str) -> None: ...
     def takte(self, sid: str) -> list: ...
@@ -159,8 +160,9 @@ class LokaleAblage(Ablage):
             sid = sid or self._neue_id()
             ordner = os.path.join(self.ordner, "stuecke", sid)
             os.makedirs(ordner, exist_ok=True)
-            with open(os.path.join(ordner, "stueck.musicxml"), "w", encoding="utf-8") as f:
-                f.write(musicxml)
+            if musicxml is not None:
+                with open(os.path.join(ordner, "stueck.musicxml"), "w", encoding="utf-8") as f:
+                    f.write(musicxml)
             if takte is not None:
                 with open(os.path.join(ordner, "takte.json"), "w", encoding="utf-8") as f:
                     json.dump(takte, f, ensure_ascii=False)
@@ -301,7 +303,9 @@ class HFAblage(Ablage):
             eintrag = {**alt, **_meta_saeubern(meta), "id": sid,
                        "erstellt": alt.get("erstellt", time.strftime(ZEITFORMAT)),
                        "geaendert": time.strftime(ZEITFORMAT)}
-            ops = [CommitOperationAdd(f"stuecke/{sid}/stueck.musicxml", musicxml.encode("utf-8"))]
+            ops = []
+            if musicxml is not None:
+                ops.append(CommitOperationAdd(f"stuecke/{sid}/stueck.musicxml", musicxml.encode("utf-8")))
             if takte is not None:
                 ops.append(CommitOperationAdd(f"stuecke/{sid}/takte.json", json.dumps(takte, ensure_ascii=False).encode("utf-8")))
             if seiten is not None:

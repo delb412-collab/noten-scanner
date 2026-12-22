@@ -109,8 +109,22 @@ class Spieler {
     return this.ctx ? this.ctx.currentTime - this.nullpunkt : 0;
   }
 
-  /** noten: [{zeit (s), dauer (s), midi, id, kurz?, lautstaerke?, geraeusch?}], beiNote(id, an) für die Markierung.
-   *  kurz: Anteil der Dauer, der klingt (Staccato); lautstaerke: z. B. für Akzente; geraeusch: Kreuzkopf.
+  /** Haltebögen: Die gebundene Note klingt weiter, statt neu angeblasen zu werden. Beginnt das Abspielen mitten im
+   *  Bogen oder kommt sie nach einem Sprung woanders her, setzt sie selbst ein. klang: Dauer des ganzen Tons. */
+  static binden(noten) {
+    const toene = [];
+    for (const x of noten) {
+      const vor = x.bindung && toene.findLast((t) => t.letzte === x.bindung);
+      if (vor && vor.midi === x.midi && Math.abs(vor.zeit + vor.klang - x.zeit) < 0.03) {
+        Object.assign(vor, { klang: x.zeit + x.dauer - vor.zeit, letzte: x.note, kurz: 1 });
+      } else toene.push({ ...x, klang: x.dauer, letzte: x.note });
+    }
+    return toene;
+  }
+
+  /** noten: [{zeit (s), dauer (s), midi, id, kurz?, lautstaerke?, geraeusch?, note?, bindung?, zu?}], beiNote(id, an) für
+   *  die Markierung. kurz: Anteil der Dauer, der klingt (Staccato); lautstaerke: z. B. für Akzente; geraeusch: Kreuzkopf;
+   *  bindung: Haltebogen von der Note mit diesem note; zu: Schlag, vor den dieser Vorschlag gehört.
    *  ab: Einsatz (s); schlaege: [{zeit, betont}] fürs Metronom; vorzaehlen: ebenso, mit Zeiten vor dem Einsatz.
    *  Geplant wird immer nur ein kurzes Stück voraus: Hunderte Töne auf einmal bringen ein Handy ins Stocken. */
   async spielen(noten, { beiNote, fertig, ab = 0, schlaege = [], vorzaehlen = [] } = {}) {
@@ -124,10 +138,10 @@ class Spieler {
       throw fehler;
     }
     if (this.lauf !== lauf) return;                       // inzwischen gestoppt oder neu gestartet
-    const dabei = (x) => x.zeit >= ab - 0.001;
+    const dabei = (x) => (x.zu ?? x.zeit) >= ab - 0.001;
     const gespielt = noten.filter(dabei);
-    const plan = [...vorzaehlen.map((s) => ({ ...s, art: "vor" })), ...schlaege.filter(dabei).map((s) => ({ ...s, art: "schlag" })), ...gespielt]
-      .sort((a, b) => a.zeit - b.zeit);
+    const plan = [...vorzaehlen.map((s) => ({ ...s, art: "vor" })), ...schlaege.filter(dabei).map((s) => ({ ...s, art: "schlag" })),
+                  ...Spieler.binden(gespielt)].sort((a, b) => a.zeit - b.zeit);
     const einsatz = Math.min(ab, plan.length ? plan[0].zeit : ab);
     this.nullpunkt = this.ctx.currentTime + 0.15 - einsatz;
     let n = 0;
@@ -138,7 +152,7 @@ class Spieler {
         const wann = Math.max(this.ctx.currentTime, this.nullpunkt + x.zeit);
         if (x.art) this.schlag(wann, x.betont, x.art === "vor" ? this.haupt : this.schlaeger);
         else if (x.geraeusch) this.geraeusch(wann, x.lautstaerke);
-        else this.ton(440 * Math.pow(2, (x.midi - 69) / 12), wann, x.dauer * (x.kurz || 1), x.lautstaerke);
+        else this.ton(440 * Math.pow(2, (x.midi - 69) / 12), wann, x.klang * (x.kurz || 1), x.lautstaerke);
       }
     };
     planen();
