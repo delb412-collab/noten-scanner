@@ -9,6 +9,7 @@ Umgebung:      VEREIN_KENNWORT (Pflicht im Internet), BIBLIOTHEK_ORDNER (Standar
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import os
 import queue
 import re
@@ -51,6 +52,43 @@ WACH_ANFRAGE = 20                           # Sekunden je Anfrage an sich selbst
 WACH_HOECHSTENS = 600                       # so lange nach dem letzten Fortschritt (eine Zeile dauert etwa 1 s)
 
 
+class Bremse:
+    """Gegen das Durchprobieren von Kennwörtern: Nach HOECHSTENS falschen Versuchen in ZEIT Sekunden wird derselbe
+    Absender abgewiesen, bis die Versuche verjährt sind – auch mit dem richtigen Kennwort."""
+    HOECHSTENS, ZEIT = 20, 600
+
+    def __init__(self):
+        self.falsch: dict[str, list[float]] = {}
+        self.sperre = threading.Lock()
+
+    @staticmethod
+    def absender(request: Request) -> str:
+        """Im Internet hängt der Vorschaltserver (Google, Hugging Face) die echte Adresse hinten an X-Forwarded-For an;
+        was davor steht, kann der Absender frei erfinden. Bei IPv6 zählt das Netz (/64), denn das gehört einem allein."""
+        kette = request.headers.get("x-forwarded-for", "") if IM_INTERNET else ""
+        for teil in reversed(kette.split(",")):
+            try:
+                adresse = ipaddress.ip_address(teil.strip())
+            except ValueError:
+                continue
+            if adresse.is_global:
+                return str(adresse) if adresse.version == 4 else str(ipaddress.ip_network(f"{adresse}/64", strict=False))
+        return request.client.host if request.client else ""
+
+    def zu_viele(self, wer: str) -> bool:
+        with self.sperre:
+            ab = time.time() - self.ZEIT
+            self.falsch = {k: neu for k, v in self.falsch.items() if (neu := [t for t in v if t > ab])}
+            return len(self.falsch.get(wer, ())) >= self.HOECHSTENS
+
+    def merken(self, wer: str):
+        with self.sperre:
+            self.falsch.setdefault(wer, []).append(time.time())
+
+
+BREMSE = Bremse()
+
+
 def pruefen(request: Request):
     if not KENNWORT:
         if IM_INTERNET:                             # nie offen im Internet: lieber gar nicht arbeiten
@@ -58,8 +96,13 @@ def pruefen(request: Request):
         return
     # Die App schickt das Kennwort prozentkodiert: „€“ oder „’“ lassen sich in einer Kopfzeile sonst nicht übertragen
     gegeben = request.headers.get("x-kennwort", "")
+    wer = BREMSE.absender(request)
+    if BREMSE.zu_viele(wer):
+        raise HTTPException(429, "Zu viele falsche Kennwörter. Bitte in zehn Minuten noch einmal versuchen.")
     if not any(hmac.compare_digest(wert.strip().encode("utf-8"), KENNWORT.encode("utf-8"))
                for wert in (gegeben, urllib.parse.unquote(gegeben))):
+        if gegeben.strip():                             # gar keins eingetragen ist kein Rateversuch
+            BREMSE.merken(wer)
         raise HTTPException(401, "Falsches Vereinskennwort")
 
 
@@ -248,6 +291,11 @@ def ablage():
         return ABLAGE
 
 
+def _datei_lesen(pfad: str) -> bytes:
+    with open(pfad, "rb") as f:
+        return f.read()
+
+
 def _bildtyp(daten: bytes) -> str:
     return "image/jpeg" if daten[:3] == b"\xff\xd8\xff" else "image/png"
 
@@ -343,8 +391,7 @@ def auftrag_seite(aid: str, k: int, request: Request):
     if a is None or not 0 <= k < len(a["seiten"]):
         raise HTTPException(404, "Seite nicht gefunden")
     try:
-        with open(a["seiten"][k], "rb") as f:
-            daten = f.read()
+        daten = _datei_lesen(a["seiten"][k])
     except OSError:                                 # gerade abgelaufen und aufgeräumt
         raise HTTPException(404, "Seite nicht gefunden")
     return Response(daten, media_type=_bildtyp(daten))
@@ -390,6 +437,7 @@ class Stueck(BaseModel):
     unsicher: int = 0
     korrigiert: int = 0
     takte: list = []
+    stand: str = ""                                 # „geaendert“ der Fassung, die der Nutzer bearbeitet hat
 
 
 @app.post("/api/bibliothek")
@@ -400,19 +448,20 @@ def speichern(stueck: Stueck, request: Request, sid: str | None = None):
     seiten = None
     if stueck.auftrag:
         a = AUFTRAEGE.liste.get(stueck.auftrag)
-        if a is not None:
-            seiten = []
-            for pfad in a["seiten"]:
-                with open(pfad, "rb") as f:
-                    seiten.append(f.read())
-    meta = stueck.model_dump(exclude={"musicxml", "auftrag", "takte"})
+        try:
+            seiten = [_datei_lesen(pfad) for pfad in a["seiten"]] if a is not None else None
+        except OSError:                             # gerade abgelaufen und aufgeräumt: die App reicht sie nach
+            seiten = None
+    meta = stueck.model_dump(exclude={"musicxml", "auftrag", "takte", "stand"})
     if seiten is not None:
         meta["seiten"] = len(seiten)
     try:
-        neue_id = ablage().speichern(meta, stueck.musicxml, seiten, sid, takte=stueck.takte)
+        eintrag = ablage().speichern(meta, stueck.musicxml, seiten, sid, takte=stueck.takte, stand=stueck.stand)
     except KeyError:
         raise HTTPException(404, "Stück nicht gefunden")
-    return {"id": neue_id, "bilder": seiten is not None}
+    except ablage_modul.Veraltet:
+        raise HTTPException(409, "Das Stück hat inzwischen jemand anderes geändert – deine Fassung ist nicht gespeichert.")
+    return {"id": eintrag["id"], "bilder": seiten is not None, "eintrag": eintrag}
 
 
 @app.post("/api/bibliothek/{sid}/seiten")
@@ -422,10 +471,10 @@ async def stueck_seiten(sid: str, request: Request, seiten: list[UploadFile] = F
     daten = await _seiten_lesen(seiten, nur_png=True)
     try:
         meta, musicxml = ablage().laden(sid)
-        ablage().speichern({"seiten": len(daten)}, musicxml, daten, sid)
+        eintrag = ablage().speichern({"seiten": len(daten)}, musicxml, daten, sid)
     except KeyError:
         raise HTTPException(404, "Stück nicht gefunden")
-    return {"ok": True}
+    return {"ok": True, "eintrag": eintrag}
 
 
 @app.get("/api/bibliothek/{sid}")

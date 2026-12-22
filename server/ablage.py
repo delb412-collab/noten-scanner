@@ -13,6 +13,7 @@ import time
 import uuid
 
 ERGEBNIS_AUFHEBEN = 3 * 24 * 3600           # fertige Erkennungen, die noch nicht abgeholt sind: 3 Tage
+ZEITFORMAT = "%Y-%m-%d %H:%M:%S"
 ERLAUBTE_FELDER = ("titel", "stimme", "instrument", "komponist", "notiz", "seiten", "unsicher", "korrigiert")
 
 
@@ -24,12 +25,20 @@ def _meta_saeubern(meta: dict) -> dict:
     return sauber
 
 
+class Veraltet(Exception):
+    """Jemand anderes hat das Stück gespeichert, seit es geladen wurde."""
+
+
 class Ablage:
     def liste(self) -> list[dict]: ...
     def laden(self, sid: str) -> tuple[dict, str]: ...
     def seite(self, sid: str, k: int) -> bytes: ...
+
     def speichern(self, meta: dict, musicxml: str, seiten: list[bytes] | None, sid: str | None = None,
-                  takte: list | None = None) -> str: ...
+                  takte: list | None = None, stand: str = "") -> dict:
+        """Rückgabe: der Eintrag in der Liste. stand: „geaendert“ der Fassung, die der Nutzer bearbeitet hat – ist
+        inzwischen eine andere gespeichert, kommt Veraltet (ohne Angabe wird überschrieben)."""
+
     def loeschen(self, sid: str) -> None: ...
     def takte(self, sid: str) -> list: ...
 
@@ -140,11 +149,13 @@ class LokaleAblage(Ablage):
         except FileNotFoundError:
             return []
 
-    def speichern(self, meta, musicxml, seiten, sid=None, takte=None):
+    def speichern(self, meta, musicxml, seiten, sid=None, takte=None, stand=""):
         with self.sperre:
             index = self._index()
             if sid is not None and (not self._gueltig(sid) or sid not in index):
                 raise KeyError(sid)
+            if sid and stand and index[sid].get("geaendert") != stand:
+                raise Veraltet(sid)
             sid = sid or self._neue_id()
             ordner = os.path.join(self.ordner, "stuecke", sid)
             os.makedirs(ordner, exist_ok=True)
@@ -163,15 +174,15 @@ class LokaleAblage(Ablage):
                     if name.startswith("seite_") and name not in behalten:
                         os.remove(os.path.join(ordner, name))
             eintrag = {**alt, **_meta_saeubern(meta), "id": sid,
-                       "erstellt": alt.get("erstellt", time.strftime("%Y-%m-%d %H:%M")),
-                       "geaendert": time.strftime("%Y-%m-%d %H:%M")}
+                       "erstellt": alt.get("erstellt", time.strftime(ZEITFORMAT)),
+                       "geaendert": time.strftime(ZEITFORMAT)}
             if seiten is not None:
                 eintrag["bilder"] = len(seiten)
             with open(os.path.join(ordner, "meta.json"), "w", encoding="utf-8") as f:
                 json.dump(eintrag, f, ensure_ascii=False, indent=1)
             index[sid] = eintrag
             self._index_schreiben(index)
-            return sid
+            return eintrag
 
     def loeschen(self, sid):
         with self.sperre:
@@ -278,16 +289,18 @@ class HFAblage(Ablage):
         except KeyError:                               # ältere Stücke ohne Taktbewertung
             return []
 
-    def speichern(self, meta, musicxml, seiten, sid=None, takte=None):
+    def speichern(self, meta, musicxml, seiten, sid=None, takte=None, stand=""):
         from huggingface_hub import CommitOperationAdd, CommitOperationDelete
         with self.sperre:
             if sid is not None and (not self._gueltig(sid) or sid not in self.index):
                 raise KeyError(sid)
+            if sid and stand and self.index[sid].get("geaendert") != stand:
+                raise Veraltet(sid)
             sid = sid or self._neue_id()
             alt = self.index.get(sid, {})
             eintrag = {**alt, **_meta_saeubern(meta), "id": sid,
-                       "erstellt": alt.get("erstellt", time.strftime("%Y-%m-%d %H:%M")),
-                       "geaendert": time.strftime("%Y-%m-%d %H:%M")}
+                       "erstellt": alt.get("erstellt", time.strftime(ZEITFORMAT)),
+                       "geaendert": time.strftime(ZEITFORMAT)}
             ops = [CommitOperationAdd(f"stuecke/{sid}/stueck.musicxml", musicxml.encode("utf-8"))]
             if takte is not None:
                 ops.append(CommitOperationAdd(f"stuecke/{sid}/takte.json", json.dumps(takte, ensure_ascii=False).encode("utf-8")))
@@ -302,7 +315,7 @@ class HFAblage(Ablage):
             self.api.create_commit(self.repo, ops, commit_message=f"Stück {eintrag.get('titel', sid)} gespeichert",
                                    repo_type="dataset")
             self.index = neuer_index
-            return sid
+            return eintrag
 
     def loeschen(self, sid):
         from huggingface_hub import CommitOperationAdd, CommitOperationDelete

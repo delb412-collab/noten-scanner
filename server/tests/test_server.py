@@ -196,7 +196,7 @@ def test_hf_ablage_mit_attrappe(tmp_path, monkeypatch):
     import ablage
     a = ablage.HFAblage("verein/noten-bibliothek", "tok", cache=str(tmp_path / "cache"))
     assert a.liste() == []
-    sid = a.speichern({"titel": "Polka", "stimme": "Tuba"}, "<score/>", [PNG, PNG], takte=[{"nr": 1}])
+    sid = a.speichern({"titel": "Polka", "stimme": "Tuba"}, "<score/>", [PNG, PNG], takte=[{"nr": 1}])["id"]
     assert "index.json" in dateien and f"stuecke/{sid}/seite_1.png" in dateien
     assert a.laden(sid) == (a.index[sid], "<score/>") and a.takte(sid) == [{"nr": 1}]
     a.speichern({"titel": "Polka"}, "<score2/>", [PNG], sid)
@@ -222,7 +222,7 @@ def test_bibliothek_heilt_sich_selbst(tmp_path, monkeypatch):
     Stücke beim nächsten Öffnen wieder; gestrichen wird dabei nichts."""
     import ablage
     a = ablage.LokaleAblage(str(tmp_path))
-    ids = [a.speichern({"titel": f"Marsch {k}", "stimme": "Tenorhorn"}, f"<x>{k}</x>", [PNG, PNG]) for k in range(3)]
+    ids = [a.speichern({"titel": f"Marsch {k}", "stimme": "Tenorhorn"}, f"<x>{k}</x>", [PNG, PNG])["id"] for k in range(3)]
     index = tmp_path / "index.json"
     vorher = json.loads(index.read_text(encoding="utf-8"))
 
@@ -262,7 +262,7 @@ def test_bibliothek_ohne_umbenennen(tmp_path, monkeypatch):
         raise OSError(5, "Input/output error")
 
     monkeypatch.setattr(ablage.os, "replace", kaputt)
-    sid = a.speichern({"titel": "Polka"}, "<x/>", None)
+    sid = a.speichern({"titel": "Polka"}, "<x/>", None)["id"]
     assert [m["titel"] for m in a.liste()] == ["Polka"] and a.laden(sid)[1] == "<x/>"
     assert not (tmp_path / "index.json.tmp").exists()
 
@@ -543,3 +543,56 @@ def test_abbild_ist_vollstaendig(tmp_path):
         text = (projekt / ".github" / "workflows" / ablauf).read_text(encoding="utf-8")
         assert '"server/**"' in text and '"notenscanner/**"' in text
         assert [p for p in da if p.startswith("notenleser/") and f'"{p}"' not in text] == [], ablauf
+
+
+def test_zwei_bearbeiter(client):
+    """Wer eine alte Fassung bearbeitet hat, überschreibt die neue nicht unbemerkt."""
+    def speichern(stand, noten, sid=None):
+        return client.post("/api/bibliothek", params={"sid": sid} if sid else {}, headers=KOPF,
+                           json={"titel": "Polka", "musicxml": noten, "stand": stand})
+    a = speichern("", "<x>1</x>").json()
+    sid, erster = a["id"], a["eintrag"]["geaendert"]
+    assert client.get(f"/api/bibliothek/{sid}", headers=KOPF).json()["meta"] == a["eintrag"]
+    time.sleep(1.1)                                         # „geaendert“ zählt in Sekunden
+    neu = speichern(erster, "<x>2</x>", sid)
+    assert neu.status_code == 200 and neu.json()["eintrag"]["geaendert"] != erster
+    veraltet = speichern(erster, "<x>3</x>", sid)
+    assert veraltet.status_code == 409 and "jemand anderes" in veraltet.json()["detail"]
+    assert client.get(f"/api/bibliothek/{sid}", headers=KOPF).json()["musicxml"] == "<x>2</x>"
+    assert speichern("", "<x>3</x>", sid).status_code == 200  # bewusst überschrieben
+    assert client.get(f"/api/bibliothek/{sid}", headers=KOPF).json()["musicxml"] == "<x>3</x>"
+    # Seitenbilder nachreichen ändert die Änderungszeit: Die App bekommt den neuen Stand gesagt
+    time.sleep(1.1)
+    seiten = client.post(f"/api/bibliothek/{sid}/seiten", headers=KOPF, files=[("seiten", ("s.png", PNG, "image/png"))]).json()
+    assert speichern(seiten["eintrag"]["geaendert"], "<x>4</x>", sid).status_code == 200
+
+
+def test_seitenbilder_schon_weggeraeumt(client):
+    """Sind die Bilder des Auftrags gerade abgelaufen, wird trotzdem gespeichert – die App schickt sie dann nach."""
+    import app as app_modul
+    aid = client.post("/api/lesen", files=[("seiten", ("s.png", PNG, "image/png"))], headers=KOPF).json()["auftrag"]
+    assert _warten(client, aid)["status"] == "fertig"
+    os.remove(app_modul.AUFTRAEGE.liste[aid]["seiten"][0])
+    a = client.post("/api/bibliothek", json={"titel": "X", "musicxml": "<x/>", "auftrag": aid}, headers=KOPF)
+    assert a.status_code == 200 and a.json()["bilder"] is False
+
+
+def test_kennwort_raten_wird_gebremst(client, monkeypatch):
+    import app as app_modul
+    monkeypatch.setattr(app_modul, "IM_INTERNET", True)
+    monkeypatch.setattr(app_modul.Bremse, "HOECHSTENS", 3)
+
+    def anmelden(kennwort, kette):
+        return client.post("/api/anmelden", headers={"X-Kennwort": kennwort, "X-Forwarded-For": kette}).status_code
+    for k in range(3):                                      # vorn darf der Absender erfinden, was er will
+        assert anmelden(f"falsch{k}", f"1.2.3.{k}, 93.184.216.34") == 401
+    assert anmelden("falsch", "9.9.9.9, 93.184.216.34") == 429
+    assert anmelden("geheim", "93.184.216.34") == 429       # auch ein Treffer verrät sich jetzt nicht mehr
+    assert anmelden("geheim", "93.184.216.35") == 200       # alle anderen merken nichts davon
+    assert anmelden("geheim", "2a00:1450:4001:80b::200e") == 200
+    for _ in range(9):                                      # noch gar kein Kennwort eingetragen: kein Rateversuch
+        assert anmelden("", "93.184.216.35") == 401
+    assert anmelden("geheim", "93.184.216.35") == 200
+    echt = time.time
+    monkeypatch.setattr(app_modul.time, "time", lambda: echt() + app_modul.Bremse.ZEIT + 1)
+    assert anmelden("geheim", "93.184.216.34") == 200       # nach zehn Minuten geht es wieder
