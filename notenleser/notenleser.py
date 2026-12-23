@@ -3011,6 +3011,26 @@ def taktarten_ordnen(teil):
         aktuell = (b, bt, "")
 
 
+# Reihenfolge der Kindelemente nach dem MusicXML-Schema. homr schreibt die Stimme hinter den Notenwert und den
+# Schlüssel vor die Tonart; MuseScore 3 meldet solche Dateien beim Öffnen als ungültig.
+REIHENFOLGE = {
+    "note": ("grace", "cue", "chord", "pitch", "unpitched", "rest", "duration", "tie", "instrument", "footnote", "level", "voice",
+             "type", "dot", "accidental", "time-modification", "stem", "notehead", "notehead-text", "staff", "beam", "notations",
+             "lyric", "play", "listen"),
+    "attributes": ("footnote", "level", "divisions", "key", "time", "staves", "part-symbol", "instruments", "clef", "staff-details",
+                   "transpose", "for-part", "directive", "measure-style"),
+}
+
+
+def elemente_ordnen(wurzel):
+    """Kindelemente der Noten und Taktangaben in die Reihenfolge bringen, die MusicXML verlangt (Kommentare voran)."""
+    for name, folge in REIHENFOLGE.items():
+        rang = {k: i for i, k in enumerate(folge)}
+        for el in wurzel.iter(name):
+            el[:] = sorted(el, key=lambda k: -1 if k.tag is ET.Comment else rang.get(k.tag, len(folge)))
+    return wurzel
+
+
 def als_musicxml(stimmen, titel="", leere_weg=True, bild=None):
     """MusicXML aus den gelesenen Stimmen. (bild wird nicht mehr gebraucht – Mehrtaktpausen werden
     schon beim Lesen am Bild geprüft; der Parameter bleibt für ältere Aufrufer.)"""
@@ -3032,6 +3052,7 @@ def als_musicxml(stimmen, titel="", leere_weg=True, bild=None):
     wurzel = dynamik_ordnen(wurzel)
     wurzel = vorzeichen_setzen(wurzel)
     wurzel = notenkoepfe_setzen(wurzel)
+    wurzel = elemente_ordnen(wurzel)
     return ET.tostring(wurzel, encoding="unicode", xml_declaration=True)
 
 

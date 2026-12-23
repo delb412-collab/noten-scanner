@@ -47,6 +47,16 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
       gleich(N.noten(N.takt(doc, 1)).map((n) => n.dauer), [48, 48, 48, 48], "Dauern auf 96 je Viertel umgerechnet");
       gleich([N.pruefen(doc, 1).ok, N.pruefen(doc, 2).ok, N.pruefen(doc, 2).text, N.pruefen(doc, 3).ok],
              [true, false, "Zu lang um eine Viertel (2/4-Takt)", true], "Taktprüfung");
+      // Falsch geordnete Datei (Stimme hinter dem Notenwert, Schlüssel vor der Tonart): Nach dem Laden stimmt die Reihenfolge
+      const folge = (el) => Array.from(el.children).map((k) => k.tagName).join(" ");
+      const schief = N.laden('<score-partwise><part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes><attributes><clef><sign>G</sign><line>2</line></clef>' +
+        '<key><fifths>0</fifths></key><time><beats>1</beats><beat-type>4</beat-type></time></attributes><note><notations/><beam number="1">begin</beam><beam number="2">begin</beam><type>16th</type><staff>1</staff>' +
+        '<voice>1</voice><tie type="stop"/><tie type="start"/><duration>1</duration><pitch><step>F</step><octave>4</octave></pitch><chord/></note></measure></part></score-partwise>');
+      const [vorn, dahinter] = schief.querySelectorAll("attributes"), einzige = schief.querySelector("note");
+      gleich([folge(vorn), folge(dahinter), folge(einzige), Array.from(einzige.querySelectorAll("tie")).map((t) => t.getAttribute("type")), Array.from(einzige.querySelectorAll("beam")).map((t) => t.getAttribute("number"))],
+             ["divisions", "key time clef", "chord pitch duration tie tie voice type staff beam beam notations", ["stop", "start"], ["1", "2"]], "Reihenfolge nach dem MusicXML-Schema");
+      N.taktartSetzen(schief, 1, { beats: 2, beatType: 2, symbol: "cut" });
+      gleich([folge(vorn), folge(dahinter)], ["divisions", "key time clef"], "Neue Taktart steht wieder an ihrem Platz");
       N.balkenSetzen(doc);
       const balken = (m) => N.noten(N.takt(doc, m)).map((n) => Array.from(n.el.querySelectorAll("beam")).map((b) => b.getAttribute("number") + ":" + b.textContent).join(","));
       gleich(balken(1), ["1:begin", "1:end", "1:begin", "1:end"], "Achtel im 2/4-Takt je Viertel gebalkt");

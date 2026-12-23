@@ -933,8 +933,79 @@ const Partitur = (() => {
     melden(NotenXML.istStudierzeichen(neu) ? `Studierzeichen ${neu} gesetzt` : `„${neu}“ eingetragen`);
   }
 
+  /* Taktart und Tonart ab einem Takt: Was die Erkennung falsch gelesen hat, lässt sich hier richtigstellen. */
+  const TAKTARTEN = ["2/4", "3/4", "4/4", "4/4 common", "2/2 cut", "6/8", "3/8", "9/8", "12/8", "5/4", "6/4", "5/8", "7/8", "2/2", "3/2"];
+
+  function taktartLesen(wert) {
+    const [, beats, beatType, symbol] = /^(\d+)\/(\d+) ?(\w*)$/.exec(wert);
+    return { beats: Number(beats), beatType: Number(beatType), symbol };
+  }
+
+  function angabenOeffnen() {
+    const a = editorTakt === null ? null : NotenXML.angabenBei(P.doc, editorTakt);
+    if (!a) return;
+    const d = $("#dialog-angaben"), taktart = d.querySelector("[name=taktart]"), tonart = d.querySelector("[name=tonart]");
+    $("#angaben-titel").textContent = `Takt-/Tonart ab Takt ${a.takt}`;
+    taktart.innerHTML = tonart.innerHTML = "";
+    if (a.vorher) {
+      taktart.add(new Option("wie davor: " + NotenXML.taktartText(a.vorher), ""));
+      tonart.add(new Option("wie davor: " + NotenXML.tonartText(a.vorher.fifths, true), ""));
+    }
+    const jetzt = `${a.gilt.beats}/${a.gilt.beatType}${a.gilt.symbol ? " " + a.gilt.symbol : ""}`;
+    for (const w of TAKTARTEN.includes(jetzt) ? TAKTARTEN : [jetzt, ...TAKTARTEN]) taktart.add(new Option(NotenXML.taktartText(taktartLesen(w)), w));
+    for (const f of [0, -1, -2, -3, -4, -5, -6, -7, 1, 2, 3, 4, 5, 6, 7]) tonart.add(new Option(NotenXML.tonartText(f), String(f)));
+    taktart.value = a.vorher && !a.neueTaktart ? "" : jetzt;
+    tonart.value = a.vorher && !a.neueTonart ? "" : String(a.gilt.fifths);
+    const bis = (n) => (n === a.letzter ? "bis zum Schluss" : `bis Takt ${n}`);
+    $("#angaben-bis").textContent = "So weit reicht eine Änderung: " +
+      (a.taktartBis === a.tonartBis ? bis(a.taktartBis) : `Taktart ${bis(a.taktartBis)}, Tonart ${bis(a.tonartBis)}`) + ".";
+    $("#angaben-original").classList.toggle("versteckt", !umschrift().text);
+    d.returnValue = "";
+    d.showModal();
+  }
+
+  function angabenSchliessen() {
+    const d = $("#dialog-angaben");
+    if (d.returnValue !== "ok" || editorTakt === null) return;
+    const taktart = d.querySelector("[name=taktart]").value, tonart = d.querySelector("[name=tonart]").value;
+    const a = NotenXML.angabenBei(P.doc, editorTakt);
+    const vorher = { xml: NotenXML.alsText(P.doc), takte: Array.from(P.takte.values()), bestaetigt: Array.from(P.bestaetigt), takt: editorTakt };
+    const passte = new Set();
+    for (let n = a.takt; n <= a.taktartBis; n++) if (NotenXML.pruefen(P.doc, n).ok) passte.add(n);
+    const neueTaktart = NotenXML.taktartSetzen(P.doc, editorTakt, taktart ? taktartLesen(taktart) : null);
+    const neueTonart = NotenXML.tonartSetzen(P.doc, editorTakt, tonart === "" ? null : Number(tonart));
+    if (!neueTaktart && !neueTonart) return;
+    P.rueckgaengig.push(vorher);
+    if (P.rueckgaengig.length > 50) P.rueckgaengig.shift();
+    if (neueTaktart) laengenNeuBewerten(a.takt, a.taktartBis, passte);
+    P.geaendert = P.handarbeit = true;
+    zeichnen();
+    editorZeichnen();
+    merken();
+    const z = NotenXML.zustandBei(P.doc, a.takt);
+    melden(`Ab Takt ${a.takt}: ` + [neueTaktart && NotenXML.taktartText(z), neueTonart && NotenXML.tonartText(z.fifths)].filter(Boolean).join(", "));
+  }
+
+  /** Neue Taktart: Die Hinweise der Erkennung zur Taktlänge entfallen, wo der Takt jetzt aufgeht. Ein bestätigter Takt,
+   *  der vorher passte und jetzt nicht mehr, ist wieder offen. */
+  function laengenNeuBewerten(von, bis, passte) {
+    for (let n = von; n <= bis; n++) {
+      const t = P.takte.get(n);
+      if (!NotenXML.pruefen(P.doc, n).ok) {
+        if (passte.has(n)) P.bestaetigt.delete(n);
+        continue;
+      }
+      const gruende = ((t && t.gruende) || []).filter((g) => !/^(Takt ist um|Taktart) /.test(g));
+      if (!t || gruende.length === t.gruende.length) continue;
+      const offen = gruende.some((g) => !g.startsWith("Automatisch korrigiert"));
+      P.takte.set(n, { ...t, gruende, status: offen ? "unsicher" : gruende.length ? "korrigiert" : "ok" });
+    }
+  }
+
   function editorVerbinden() {
     $("#takt-texte").addEventListener("click", texteOeffnen);
+    $("#takt-angaben").addEventListener("click", angabenOeffnen);
+    $("#dialog-angaben").addEventListener("close", angabenSchliessen);
     $("#dialog-text").addEventListener("close", texteSchliessen);
     enterSchliesst($("#dialog-text"), "ok");
     for (const k of document.querySelectorAll("#text-spruenge button")) {

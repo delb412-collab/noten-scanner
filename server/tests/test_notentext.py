@@ -120,6 +120,25 @@ def test_texte_in_mehrtaktpausen_bleiben_sichtbar():
     assert "Lento" in svg and "dolce" in svg and 'class="reh' in svg
 
 
+def test_reihenfolge_nach_dem_musicxml_schema():
+    """homr schreibt die Stimme hinter den Notenwert und den Schlüssel vor die Tonart. MuseScore 3 meldet solche
+    Dateien als ungültig. Gleichnamige Elemente behalten ihre Folge, Kommentare (imgpos) gehen nicht verloren."""
+    import notenleser as nl
+    wurzel = ET.fromstring(
+        '<score-partwise><part><measure><attributes><clef/><key/><time/><divisions/></attributes>'
+        '<note><chord/><pitch/><duration/><type>16th</type><!--imgpos 5 7--><dot/><voice/><beam number="1"/><beam number="2"/><staff/>'
+        '<notations/><tie type="stop"/><tie type="start"/><stem/><accidental/></note></measure></part></score-partwise>',
+        parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+    nl.elemente_ordnen(wurzel)
+    note, angaben = wurzel.find(".//note"), wurzel.find(".//attributes")
+    assert [k.tag for k in angaben] == ["divisions", "key", "time", "clef"]
+    assert note[0].tag is ET.Comment and "imgpos" in note[0].text
+    assert [k.tag for k in note[1:]] == ["chord", "pitch", "duration", "tie", "tie", "voice", "type", "dot", "accidental", "stem",
+                                         "staff", "beam", "beam", "notations"]
+    assert [k.get("type") for k in note.findall("tie")] == ["stop", "start"]
+    assert [k.get("number") for k in note.findall("beam")] == ["1", "2"]
+
+
 def test_abstand_vor_der_metronomnote():
     import satz
     angabe = ('<direction><direction-type><words>Allegro</words></direction-type><direction-type><metronome>'

@@ -101,6 +101,9 @@ neumascan, aber auf dem eigenen Vereins-Server und ohne Kosten pro Seite):
    Zahl wird ein eingerahmtes Studierzeichen, „Tempo 96“ eine Metronomangabe). Auch **Lautstärken**
    (pp bis ff, sfz, „p–f“ für „beim ersten Mal leise, bei der Wiederholung laut“), Segno, Coda,
    „D.C. al Fine“ und Crescendo-/Decrescendo-Gabeln lassen sich dort setzen, ändern und löschen.
+   Hat die Erkennung **Taktart oder Tonart** falsch gelesen, stellt „Takt-/Tonart …“ sie ab diesem Takt
+   richtig: Das Notenbild bleibt, Töne ohne eigenes Vorzeichen folgen der neuen Tonart, Pausentakte und
+   Taktprüfung der neuen Taktart.
 3. **▶ Abspielen:** Das Stück erklingt in der klingenden Tonhöhe des Instruments, die gespielte
    Note wird rot markiert. Das **Tempo** kommt vom Blatt („♩ = 126“, „Allegro“, auch Wechsel
    mitten im Stück) und lässt sich beim Spielen verstellen; ein **Metronom** und ein
@@ -125,9 +128,9 @@ neumascan, aber auf dem eigenen Vereins-Server und ohne Kosten pro Seite):
    liegt 30 Tage im **Papierkorb** und lässt sich zurückholen.
 
 Die Erkennung baut auf [homr](https://github.com/liebharc/homr) auf und ergänzt eigene
-Prüfungen (Taktlänge je Taktart, Taktwechsel, Schlüssel, Tonartwechsel, Vorzeichen bis Taktende,
-Faulenzer, Mehrtaktpausen, Pausenform, Artikulationen, Wiederholungen, Volten, Sprungzeichen, Gabeln
-und Texte am Bild, Gegenprobe am Bild). Auf 5 Testseiten des
+Prüfungen (Taktlänge je Taktart, Taktangaben samt C und ¢ am Bild, Schlüssel, Tonartwechsel,
+Vorzeichen bis Taktende, Taktstriche, Faulenzer, Mehrtaktpausen, Pausenform, Artikulationen,
+Wiederholungen, Volten, Sprungzeichen, Gabeln und Texte am Bild, Gegenprobe am Bild). Auf 5 Testseiten des
 Vereins: 99,5 % der Noten richtig (homr allein: 91,7 %). Diese Seiten wurden auch zum Entwickeln benutzt; eine
 neue Seite („Lummerland“) lag vor der Anpassung bei 92,6 %, danach bei 99,3 % – auf ganz neuen
 Seiten ist trotzdem mit Fehlern zu rechnen, deshalb die Prüf- und Korrekturfunktion.

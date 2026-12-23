@@ -62,6 +62,28 @@ const NotenXML = (() => {
   }
 
   /** Dauern auf TEILE je Viertel umrechnen (divisions kann sich im Stück ändern). */
+  /* Reihenfolge der Kindelemente, wie das MusicXML-Schema sie verlangt. MuseScore 3 meldet andere Dateien beim Öffnen
+     als ungültig. */
+  const REIHENFOLGE = {
+    note: ["grace", "cue", "chord", "pitch", "unpitched", "rest", "duration", "tie", "instrument", "footnote", "level", "voice",
+           "type", "dot", "accidental", "time-modification", "stem", "notehead", "notehead-text", "staff", "beam", "notations",
+           "lyric", "play", "listen"],
+    attributes: ["footnote", "level", "divisions", "key", "time", "staves", "part-symbol", "instruments", "clef", "staff-details",
+                 "transpose", "for-part", "directive", "measure-style"],
+  };
+
+  /** Element in eine Note oder in <attributes> einsetzen, an den verlangten Platz (hinter gleichnamige). */
+  function einordnen(ziel, el) {
+    const folge = REIHENFOLGE[ziel.tagName], rang = folge.indexOf(el.tagName);
+    ziel.insertBefore(el, Array.from(ziel.children).find((k) => folge.indexOf(k.tagName) > rang) || null);
+  }
+
+  /** Alle Kindelemente einer Note oder von <attributes> in die verlangte Reihenfolge bringen. */
+  function ordnen(el) {
+    const folge = REIHENFOLGE[el.tagName], rang = (k) => folge.indexOf(k.tagName), da = Array.from(el.children);
+    if (da.some((k, i) => i && rang(k) < rang(da[i - 1]))) da.sort((a, b) => rang(a) - rang(b)).forEach((k) => el.appendChild(k));
+  }
+
   function normalisieren(doc) {
     let faktor = TEILE;                               // MusicXML-Standard ohne Angabe: divisions = 1
     let gesehen = false;
@@ -87,16 +109,17 @@ const NotenXML = (() => {
         const a = kind(p, "alter"), o = kind(p, "octave");
         if (a && o && a.previousElementSibling === o) p.insertBefore(a, o);
       }
+      for (const el of m.children) if (REIHENFOLGE[el.tagName]) ordnen(el);
     }
   }
 
   /** Taktart, Tonart und Schlüssel, die in Takt nr gelten. */
   function zustandBei(doc, nr) {
-    const z = { beats: 4, beatType: 4, fifths: 0, schluessel: "G2" };
+    const z = { beats: 4, beatType: 4, symbol: "", fifths: 0, schluessel: "G2" };
     for (const m of takte(doc)) {
       for (const attr of kinder(m, "attributes")) {
         const t = kind(attr, "time");
-        if (t) { z.beats = Number(text(t, "beats", "4")); z.beatType = Number(text(t, "beat-type", "4")); }
+        if (t) { z.beats = Number(text(t, "beats", "4")); z.beatType = Number(text(t, "beat-type", "4")); z.symbol = t.getAttribute("symbol") || ""; }
         const k = kind(attr, "key");
         if (k) z.fifths = Number(text(k, "fifths", "0"));
         const c = kind(attr, "clef");
@@ -205,20 +228,6 @@ const NotenXML = (() => {
     for (let i = 0; i < punkte; i++) { d += zusatz; zusatz /= 2; }
     if (triole) d = d * 2 / 3;
     return Math.round(d);
-  }
-
-  const REIHENFOLGE_NACH_DAUER = ["tie", "instrument", "footnote", "level", "voice", "type", "dot", "accidental",
-                                  "time-modification", "stem", "notehead", "notehead-text", "staff", "beam",
-                                  "notations", "lyric", "play", "listen"];
-
-  function einordnen(note, el) {
-    // Element an die vom MusicXML-Schema verlangte Stelle setzen
-    const rang = REIHENFOLGE_NACH_DAUER.indexOf(el.tagName);
-    const nach = Array.from(note.children).find((k) => {
-      const r = REIHENFOLGE_NACH_DAUER.indexOf(k.tagName);
-      return r > rang;
-    });
-    note.insertBefore(el, nach || null);
   }
 
   function notenwertSetzen(note, typ, punkte, triole) {
@@ -440,6 +449,23 @@ const NotenXML = (() => {
     return m;
   }
 
+  /** Angabe (Taktart, Tonart, Schlüssel …) an ihren Platz am Taktanfang setzen: in <attributes> vor der ersten Note,
+   *  hinter Zeilenumbruch und linkem Taktstrich. */
+  function attributEinsetzen(m, el) {
+    const note = kind(m, "note");
+    let ziel = kinder(m, "attributes").filter((a) => !note || a.compareDocumentPosition(note) & 4).pop();        // 4 = note folgt auf a
+    if (!ziel) {
+      ziel = m.ownerDocument.createElement("attributes");
+      m.insertBefore(ziel, Array.from(m.children).find((k) => !["print", "barline"].includes(k.tagName) ||
+        (k.tagName === "barline" && k.getAttribute("location") !== "left")) || null);
+    }
+    einordnen(ziel, el);
+  }
+
+  function hatAttribut(m, name) {
+    return kinder(m, "attributes").some((a) => kind(a, name));
+  }
+
   function strich(m, ort) {
     return kinder(m, "barline").find((b) => (b.getAttribute("location") || "right") === ort) || null;
   }
@@ -513,19 +539,13 @@ const NotenXML = (() => {
     }
     if (danach) {
       if (l && l.children.length) strichUebernehmen(l, danach, "left");
-      const stelle = () => Array.from(danach.children).find((k) => !["print", "barline"].includes(k.tagName) || (k.tagName === "barline" && k.getAttribute("location") !== "left")) || null;
       for (const p_ of kinder(erster, "print")) if (!kind(danach, "print")) danach.insertBefore(p_, danach.firstChild);
       // Angaben, die ab hier gelten (im gelöschten Block gesetzt), gelten weiter
       for (const m of alle.slice(block.start, block.ende + 1)) {
         for (const attr of kinder(m, "attributes")) {
           for (const name of ["divisions", "key", "time", "clef"]) {
             const el = kind(attr, name);
-            if (!el || kinder(danach, "attributes").some((a) => kind(a, name))) continue;
-            let ziel = kind(danach, "attributes");
-            if (!ziel) { ziel = doc.createElement("attributes"); danach.insertBefore(ziel, stelle()); }
-            const ordnung = ["divisions", "key", "time", "staves", "part-symbol", "instruments", "clef", "staff-details", "transpose", "measure-style"];
-            const nachfolger = Array.from(ziel.children).find((k) => ordnung.indexOf(k.tagName) > ordnung.indexOf(name)) || null;
-            ziel.insertBefore(el, nachfolger);
+            if (el && !hatAttribut(danach, name)) attributEinsetzen(danach, el);
           }
         }
       }
@@ -577,16 +597,10 @@ const NotenXML = (() => {
       if (stil) { const ms = stil.parentNode; stil.remove(); if (!ms.children.length) { const a = ms.parentNode; ms.remove(); if (!a.children.length) a.remove(); } }
     } else {
       if (!stil) {
-        let attr = kind(erster, "attributes");
-        if (!attr) {
-          attr = doc.createElement("attributes");
-          const vor = Array.from(erster.children).find((k) => !["print", "barline"].includes(k.tagName) || (k.tagName === "barline" && k.getAttribute("location") !== "left")) || null;
-          erster.insertBefore(attr, vor);
-        }
         const ms = doc.createElement("measure-style");
         stil = doc.createElement("multiple-rest");
         ms.appendChild(stil);
-        attr.appendChild(ms);
+        attributEinsetzen(erster, ms);
       }
       stil.textContent = String(anzahl);
     }
@@ -601,6 +615,116 @@ const NotenXML = (() => {
     const erster = takte(doc)[block.start];
     const n = noten(erster);
     return n.length && n.every((x) => x.pause && x.ganztakt) ? block.ende - block.start + 1 : 0;
+  }
+
+  /* ---------- Taktart und Tonart ändern ---------- */
+
+  const TONARTEN = { "-7": "Ces-Dur, as-Moll", "-6": "Ges-Dur, es-Moll", "-5": "Des-Dur, b-Moll", "-4": "As-Dur, f-Moll",
+                     "-3": "Es-Dur, c-Moll", "-2": "B-Dur, g-Moll", "-1": "F-Dur, d-Moll", 0: "C-Dur, a-Moll", 1: "G-Dur, e-Moll",
+                     2: "D-Dur, h-Moll", 3: "A-Dur, fis-Moll", 4: "E-Dur, cis-Moll", 5: "H-Dur, gis-Moll", 6: "Fis-Dur, dis-Moll",
+                     7: "Cis-Dur, ais-Moll" };
+
+  /** Tonart, wie man sie auf dem Blatt sieht: „2 ♭ (B-Dur, g-Moll)“, kurz: „2 ♭“. */
+  function tonartText(fifths, kurz = false) {
+    const zeichen = fifths ? `${Math.abs(fifths)} ${fifths < 0 ? "♭" : "♯"}` : "ohne ♭/♯";
+    return kurz ? zeichen : `${zeichen} (${TONARTEN[fifths] || "?"})`;
+  }
+
+  /** Taktart, wie man sie auf dem Blatt sieht: „3/4“, „C (4/4)“, „¢ (2/2)“. */
+  function taktartText(z) {
+    const zeichen = { common: "C", cut: "¢" }[z.symbol];
+    return zeichen ? `${zeichen} (${z.beats}/${z.beatType})` : `${z.beats}/${z.beatType}`;
+  }
+
+  /** Taktart und Tonart in Takt nr (bei einer Mehrtaktpause an ihrem Anfang): was gilt, was ohne eine neue Angabe gälte
+   *  (vorher; null am Anfang des Stücks), ob sie dort neu angegeben sind und bis zu welchem Takt sie gelten. */
+  function angabenBei(doc, nr) {
+    const block = taktBlock(doc, nr);
+    if (!block) return null;
+    const alle = takte(doc), nummer = (k) => Number(alle[k].getAttribute("number"));
+    const bis = (name) => {
+      let k = block.start;
+      while (k + 1 < alle.length && !hatAttribut(alle[k + 1], name)) k += 1;
+      return nummer(k);
+    };
+    return { index: block.start, takt: nummer(block.start), letzter: nummer(alle.length - 1),
+             gilt: zustandBei(doc, nummer(block.start)), vorher: block.start ? zustandBei(doc, nummer(block.start - 1)) : null,
+             neueTaktart: hatAttribut(alle[block.start], "time"), neueTonart: hatAttribut(alle[block.start], "key"),
+             taktartBis: bis("time"), tonartBis: bis("key") };
+  }
+
+  function attributEntfernen(m, name) {
+    for (const a of kinder(m, "attributes")) {
+      for (const el of kinder(a, name)) el.remove();
+      if (!a.children.length) a.remove();
+    }
+  }
+
+  /** Taktart ab Takt nr: neu = { beats, beatType, symbol } oder null (wie davor). Ganztaktpausen dauern danach so lange wie
+   *  der neue Takt, die Noten bleiben. Gilt bis zur nächsten Taktangabe. false: Es war nichts zu ändern. */
+  function taktartSetzen(doc, nr, neu) {
+    const a = angabenBei(doc, nr);
+    if (!a) return false;
+    const gleich = (x, y) => x.beats === y.beats && x.beatType === y.beatType && (x.symbol || "") === (y.symbol || "");
+    if (neu && a.vorher && gleich(neu, a.vorher)) neu = null;
+    if (neu ? a.neueTaktart && gleich(neu, a.gilt) : !a.vorher || !a.neueTaktart) return false;
+    const alle = takte(doc), m = alle[a.index];
+    attributEntfernen(m, "time");
+    if (neu) {
+      const t = doc.createElement("time");
+      if (neu.symbol) t.setAttribute("symbol", neu.symbol);
+      setzeText(t, "beats", neu.beats);
+      setzeText(t, "beat-type", neu.beatType);
+      attributEinsetzen(m, t);
+    }
+    const z = neu || a.vorher;
+    for (let k = a.index; k < alle.length && (k === a.index || !hatAttribut(alle[k], "time")); k++) {
+      for (const n of kinder(alle[k], "note")) {
+        if (n.querySelector('rest[measure="yes"]')) setzeText(n, "duration", Math.round(TEILE * 4 * z.beats / z.beatType));
+      }
+    }
+    balkenSetzen(doc);
+    return true;
+  }
+
+  /** Tonart ab Takt nr (neu = Quinten, −2 für zwei b) oder null (wie davor); gilt bis zur nächsten Tonart. Das Notenbild
+   *  bleibt, wie es gedruckt ist: Töne ohne eigenes Vorzeichen folgen der neuen Tonart, Töne mit Vorzeichen (und
+   *  dieselben Töne danach im Takt) behalten ihre Höhe. false: Es war nichts zu ändern. */
+  function tonartSetzen(doc, nr, neu) {
+    const a = angabenBei(doc, nr);
+    if (!a) return false;
+    if (neu !== null && a.vorher && neu === a.vorher.fifths) neu = null;
+    if (neu === null ? !a.vorher || !a.neueTonart : a.neueTonart && neu === a.gilt.fifths) return false;
+    const alt = a.gilt.fifths, ziel = neu === null ? a.vorher.fifths : neu;
+    const alle = takte(doc);
+    const ton = (el, p) => `${text(el, "staff", "1")}|${text(p, "step")}|${text(p, "octave")}`;
+    const bogen = (el, art) => kinder(el, "tie").some((t) => t.getAttribute("type") === art);
+    const gebunden = new Map();                          // Töne mit offenem Haltebogen: Der zweite klingt wie der erste
+    for (let k = Math.max(0, a.index - 1); k < alle.length; k++) {
+      const gilt = k >= a.index && (k === a.index || !hatAttribut(alle[k], "key")), gesetzt = new Set();
+      for (const el of kinder(alle[k], "note")) {
+        const p = kind(el, "pitch");
+        if (!p) continue;
+        const name = ton(el, p), schritt = text(p, "step");
+        let alter = Number(text(p, "alter", "0"));
+        if (k >= a.index && bogen(el, "stop") && gebunden.has(name)) alter = gebunden.get(name);
+        else if (gilt && alter !== tonartAlter(alt, schritt)) gesetzt.add(name);
+        else if (gilt && !gesetzt.has(name)) alter = tonartAlter(ziel, schritt);
+        if (alter) setzeText(p, "alter", alter, ["octave"]);
+        else if (kind(p, "alter")) kind(p, "alter").remove();
+        if (bogen(el, "start")) gebunden.set(name, alter); else gebunden.delete(name);
+      }
+      if (k > a.index && !gilt) break;                   // der erste Takt danach nur wegen der Haltebögen
+    }
+    attributEntfernen(alle[a.index], "key");
+    if (neu !== null) {
+      const key = doc.createElement("key");
+      setzeText(key, "fifths", neu);
+      attributEinsetzen(alle[a.index], key);
+    }
+    faulenzerAktualisieren(doc);
+    vorzeichenSetzen(doc);
+    return true;
   }
 
   /* ---------- Anpassung für den Notensatz (Verovio) ---------- */
@@ -1618,12 +1742,10 @@ const NotenXML = (() => {
     if (!vorhanden) {
       const erster = takte(doc)[0];
       if (!erster) return;
-      let attr = kind(erster, "attributes");
-      if (!attr) { attr = doc.createElement("attributes"); erster.insertBefore(attr, erster.firstChild); }
       const c = doc.createElement("clef");
       setzeText(c, "sign", zeichen);
       setzeText(c, "line", linie);
-      attr.appendChild(c);
+      attributEinsetzen(erster, c);
     }
   }
 
@@ -1692,6 +1814,7 @@ const NotenXML = (() => {
     vorzeichenTakt, vorzeichenSetzen, geltendesAlter, faulenzer, faulenzerAktualisieren, faulenzerAufloesen,
     ARTIKULATIONEN, artikulationen, artikulationUmschalten, fuerVerovio,
     taktBlock, taktEinfuegenNach, taktLoeschen, mehrtaktpauseSetzen, pausenLaenge,
+    TONARTEN, tonartText, taktartText, angabenBei, taktartSetzen, tonartSetzen,
     texte, textEinfuegen, textEntfernen, istStudierzeichen,
     spielBloecke, ablauf, ablaufText,
     sprungArt, spruengeAuszeichnen, zeichenEinfuegen,

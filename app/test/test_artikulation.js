@@ -81,7 +81,7 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
                chip: (document.querySelectorAll("#takt-noten .notenchip")[2].querySelector(".art") || {}).textContent || "",
                bild: document.querySelectorAll("#partitur-noten g.measure")[1].querySelectorAll("g.note").length };
     });
-    pruefen(z.kopf === "x" && z.reihe === "pitch duration type voice notehead" && z.an && z.chip === "×",
+    pruefen(z.kopf === "x" && z.reihe === "pitch duration voice type notehead" && z.an && z.chip === "×",
             `Kreuzkopf gesetzt (${z.reihe}; Knopf an=${z.an}; Notenknopf "${z.chip}")`);
     const laut = await s.evaluate(() => Partitur._abspielNoten().map((x) => (x.geraeusch ? "G" : "T") + x.midi).join(" "));
     pruefen(/T79 G83 T84$/.test(laut), "Abspielen: die Kreuzkopf-Note ist ein Geräusch (die zweite ist jetzt eine Pause) – " + laut);

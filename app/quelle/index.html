@@ -263,6 +263,7 @@
       <button id="takt-einfuegen" type="button" title="Leeren Takt hinter diesem einfügen">+ Takt danach</button>
       <button id="takt-entfernen" type="button" title="Diesen Takt löschen">Takt löschen</button>
       <button id="takt-texte" type="button" title="Textangaben, Studierzeichen, Lautstärke und Gabeln in diesem Takt">Text …</button>
+      <button id="takt-angaben" type="button" title="Taktart und Tonart ab diesem Takt ändern">Takt-/Tonart …</button>
       <span id="takt-pausen" class="pausen versteckt">
         <button id="takt-pausen-weniger" type="button" aria-label="Ein Pausentakt weniger">−</button>
         <span><output id="takt-pausen-zahl">1</output> <span id="takt-pausen-wort">Takte</span> Pause</span>
@@ -275,6 +276,20 @@
     <button id="takt-rueckgaengig" type="button" class="knopf">↶ Rückgängig</button>
     <button id="takt-richtig" type="button" class="knopf haupt" aria-label="Takt ist richtig">✓ Stimmt so</button>
   </div>
+</dialog>
+
+<dialog id="dialog-angaben">
+  <form method="dialog">
+    <h2 id="angaben-titel">Takt-/Tonart</h2>
+    <label class="feld"><span>Taktart</span><select name="taktart"></select></label>
+    <label class="feld"><span>Tonart</span><select name="tonart"></select></label>
+    <p id="angaben-bis" class="klein"></p>
+    <p class="klein">Tonart: so viele ♭ oder ♯, wie auf dem Blatt am Zeilenanfang stehen. Die Noten bleiben, wo sie sind; Töne ohne eigenes Vorzeichen folgen der neuen Tonart.<span id="angaben-original"> Gemeint ist das eingescannte Blatt, nicht die umgeschriebene Stimme.</span></p>
+    <div class="zeile">
+      <button class="knopf" value="nein">Abbrechen</button>
+      <button class="knopf haupt" value="ok">Übernehmen</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="dialog-text">
