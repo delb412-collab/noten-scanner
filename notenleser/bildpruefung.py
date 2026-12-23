@@ -217,52 +217,66 @@ class Seite:
     def zahl_ueber(self, x0, x1, ys, oben=True, y0=None, y1=None):
         """Zahl über (bzw. unter) dem Zeichen im Bereich x0..x1 (z. B. dem Balken einer
         Mehrtaktpause, senkrecht y0..y1), waagrecht mittig darüber. Ohne y0/y1: über bzw. unter dem
-        Notensystem. Rückgabe: (Zahl oder None, Ziffern gefunden)."""
+        Notensystem. Rückgabe: (Zahl oder None, Ziffern gefunden, wie sicher gelesen: 0..1)."""
         ab = self.ab
         if oben:
-            a, b = ys[0] - 3.8 * ab, (y0 - 0.1 * ab) if y0 is not None else ys[1] - 0.15 * ab
+            a, b = ys[0] - 4.2 * ab, (y0 - 0.1 * ab) if y0 is not None else ys[1] - 0.15 * ab
         else:
             a, b = (y1 + 0.1 * ab) if y1 is not None else ys[3] + 0.15 * ab, ys[4] + 3.8 * ab
         a, b = int(max(0, a)), int(min(self.bild.shape[0], b))
         xa, xb = int(max(0, x0 - 1.2 * ab)), int(min(self.bild.shape[1], x1 + 1.2 * ab))
         if b <= a or xb <= xa:
-            return None, False
+            return None, False, 0.0
         m = self.ohne_linien(a, b, xa, xb, ys)
-        lang = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((1, int(2.2 * ab)), np.uint8))
-        m = m & ~(lang > 0)                            # lange waagrechte Striche (Klammern, Rahmen)
+        # lange waagrechte Striche weg (Klammern, Rahmen); der Querstrich der „4“ und der Fuß der „2“ sind kürzer
+        lang = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((1, int(3.2 * ab)), np.uint8))
+        m = m & ~(lang > 0)
         n, lab, stats, _ = cv2.connectedComponentsWithStats(m, 8)
         mitte = (x0 + x1) / 2 - xa
-        teile = [i for i in range(1, n) if 0.8 * ab <= stats[i, 3] <= 3.2 * ab and stats[i, 4] >= 0.3 * ab * ab
-                 and stats[i, 2] <= 2.5 * ab and stats[i, 4] < 0.8 * stats[i, 2] * stats[i, 3]]
+        # breiter als eine Ziffer: In manchen Schriften berühren sich die Ziffern („23“)
+        teile = [i for i in range(1, n) if 0.8 * ab <= stats[i, 3] <= 4.3 * ab and stats[i, 4] >= 0.3 * ab * ab
+                 and stats[i, 2] <= 5 * ab and stats[i, 4] < 0.85 * stats[i, 2] * stats[i, 3]]
         if not teile:
-            return None, False
+            return None, False, 0.0
         haupt = min(teile, key=lambda i: abs(stats[i, 0] + stats[i, 2] / 2 - mitte))
-        gruppe = [i for i in teile if abs(stats[i, 1] - stats[haupt, 1]) < 0.6 * ab
-                  and abs(stats[i, 0] + stats[i, 2] / 2 - (stats[haupt, 0] + stats[haupt, 2] / 2)) < 2.2 * ab]
+        gruppe, offen = [haupt], True
+        while offen:                                   # was auf derselben Höhe dicht daneben steht, gehört dazu
+            links, rechts = min(stats[i, 0] for i in gruppe), max(stats[i, 0] + stats[i, 2] for i in gruppe)
+            offen = [i for i in teile if i not in gruppe and max(stats[i, 0] - rechts, links - stats[i, 0] - stats[i, 2]) < 0.8 * ab
+                     and min(stats[i, 1] + stats[i, 3], stats[haupt, 1] + stats[haupt, 3]) - max(stats[i, 1], stats[haupt, 1])
+                     >= 0.6 * min(stats[i, 3], stats[haupt, 3])]
+            gruppe += offen
         gx0 = min(stats[i, 0] for i in gruppe); gx1 = max(stats[i, 0] + stats[i, 2] for i in gruppe)
         gy0 = min(stats[i, 1] for i in gruppe); gy1 = max(stats[i, 1] + stats[i, 3] for i in gruppe)
         if abs((gx0 + gx1) / 2 - mitte) > max(1.5 * ab, (x1 - x0) / 2):
-            return None, False                         # nicht mittig über dem Balken
+            return None, False, 0.0                    # nicht mittig über dem Balken
         ziffern = np.where(np.isin(lab, gruppe), 0, 255).astype(np.uint8)[gy0:gy1, gx0:gx1]
-        self.letzte_ziffern = ziffern
-        text = _ocr_lesen(ziffern)
-        text = text.replace("O", "0").replace("o", "0").replace("l", "1").replace("I", "1").replace("|", "1")
-        z = re.sub(r"[^0-9]", "", text)
-        if z and len(z) <= 3 and 1 <= int(z) <= 200:
-            return int(z), True
-        return None, True
+
+        def zahl(text):
+            z = re.sub(r"[^0-9]", "", re.sub(r"[Oo]", "0", re.sub(r"[lI|]", "1", text)))
+            return int(z) if z and len(z) <= 3 and 1 <= int(z) <= 200 else None
+        # Der Ausschnitt ist genau eine Zahl: direkt lesen. Die Suche nach Text davor (_ocr_lesen) verschluckt bei den
+        # fetten Ziffern des Notendrucks oft eine; sie ist nur noch der zweite Versuch.
+        text, sicher = _ocr_zeile(ziffern, mit_wert=True)
+        if zahl(text) is None or sicher < 0.5:
+            zweite = zahl(_ocr_lesen(ziffern))
+            if zweite is not None:
+                return zweite, True, 0.9 if zweite == zahl(text) else 0.5
+        return zahl(text), True, sicher if zahl(text) is not None else 0.0
 
     def zahl_bei(self, x, ys, oben, breite=3.2):
         """Zahl über bzw. unter dem System bei x (ältere Schnittstelle)."""
         return self.zahl_ueber(x - breite * self.ab / 2, x + breite * self.ab / 2, ys, oben)[0]
 
 
-def mehrtaktbalken(seite, x, ys):
+def mehrtaktbalken(seite, x, ys, von=None, bis=None):
     """Balken einer Mehrtaktpause nahe x: dicker, waagrechter, gefüllter Balken auf der Mittellinie
-    (moderne Schreibweise). Rückgabe (x0, x1) oder None."""
+    (moderne Schreibweise); von, bis: Grenzen des Taktes, falls bekannt. Rückgabe (x0, x1, y0, y1) oder None."""
     ab = seite.ab
     a, b = int(max(0, ys[1] - 0.6 * ab)), int(min(seite.bild.shape[0], ys[3] + 0.6 * ab))
     xa, xb = int(max(0, x - 6 * ab)), int(min(seite.bild.shape[1], x + 8 * ab))
+    if von is not None and bis is not None:
+        xa, xb = int(max(0, von + 2)), int(min(seite.bild.shape[1], bis - 1))      # der ganze Takt, sonst fehlt ein Stück
     if b <= a or xb <= xa:
         return None
     m = seite.maske[a:b, xa:xb]
@@ -306,31 +320,32 @@ def kirchenpause(seite, x, ys):
             min(q[2] for q in gruppe), max(q[3] for q in gruppe))
 
 
-def mehrtaktpause_bei(seite, x, y):
+def mehrtaktpause_bei(seite, x, y, von=None, bis=None):
     """Mehrtaktpause an der Stelle einer gelesenen Pause? Erkennt den modernen Balken (Zahl meist
     darüber, auch „1“) und die alten Blöcke (Zahl meist darunter). Ohne solches Zeichen zählt nur
     eine Zahl ab 2 unter dem System (über dem System könnte es eine Volten-Nummer sein).
-    Rückgabe: None = keine Mehrtaktpause; sonst (Anzahl oder None wenn unlesbar, x0, x1)."""
+    von, bis: Grenzen des Taktes, falls bekannt (sonst gewönne bei zwei Mehrtaktpausen nebeneinander zweimal dieselbe).
+    Rückgabe: None = keine Mehrtaktpause; sonst (Anzahl oder None wenn unlesbar, x0, x1, wie sicher: 0..1)."""
     ab = seite.ab
     ys = seite.linien_bei(x, y)
-    balken = mehrtaktbalken(seite, x, ys)
+    balken = mehrtaktbalken(seite, x, ys, von, bis)
     if balken is not None:
         x0, x1, y0, y1 = balken
-        n, gefunden = seite.zahl_ueber(x0, x1, ys, True, y0, y1)
+        n, gefunden, sicher = seite.zahl_ueber(x0, x1, ys, True, y0, y1)
         if n is None and not gefunden:
-            n, gefunden = seite.zahl_ueber(x0, x1, ys, False, y0, y1)
-        return n, x0, x1
+            n, gefunden, sicher = seite.zahl_ueber(x0, x1, ys, False, y0, y1)
+        return n, x0, x1, sicher
     block = kirchenpause(seite, x, ys)
     if block is not None:
         x0, x1, y0, y1 = block
-        n, gefunden = seite.zahl_ueber(x0, x1, ys, False, y0, y1)
+        n, gefunden, sicher = seite.zahl_ueber(x0, x1, ys, False, y0, y1)
         if n is None and not gefunden:
-            n, gefunden = seite.zahl_ueber(x0, x1, ys, True, y0, y1)
+            n, gefunden, sicher = seite.zahl_ueber(x0, x1, ys, True, y0, y1)
     else:
         x0, x1 = x - 0.8 * ab, x + 0.8 * ab
-        n, gefunden = seite.zahl_ueber(x0, x1, ys, False)
+        n, gefunden, sicher = seite.zahl_ueber(x0, x1, ys, False)
     if n is not None and n >= 2:
-        return n, x0, x1
+        return n, x0, x1, sicher
     return None
 
 
@@ -631,6 +646,200 @@ def _ocr_zeile(bild, mit_wert=False):
         except Exception as fehler:
             OCR_FEHLER = f"{type(fehler).__name__}: {fehler}"
     return (text, wert) if mit_wert else text
+
+
+TAKTNENNER, TAKTZAEHLER = (2, 4, 8, 16), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15)
+
+
+def taktart_bei(seite, x, y):
+    """Taktangabe an der Stelle (x, y): (Zähler, Nenner, Zeichen, wie sicher gelesen: 0..1) oder None, wenn dort nichts
+    Lesbares steht. Zeichen: "common" für C, "cut" für ¢, sonst "". homr liest nur den Nenner und schätzt den Zähler
+    aus den Takten danach – das geht nicht, wenn dort nur Pausen stehen, und „3/4 nach 4/4“ hält es für dasselbe.
+    Die Stelle kennt homr nur ungefähr (in engen Zeilen bis zu anderthalb Linienabstände daneben)."""
+    beste = None
+    for d in (0, -0.7, 0.7, -1.4, 1.4, 2.0):
+        erg = _taktart_an(seite, x + d * seite.ab, y)
+        if erg and (beste is None or erg[3] > beste[3]):
+            beste = erg
+        if beste and beste[3] >= 0.8:
+            break
+    return beste
+
+
+def _taktart_an(seite, x, y):
+    ab = seite.ab
+    ys = seite.linien_bei(x, y)
+    h, w = seite.maske.shape
+    a, b = int(max(0, ys[0] - 1.3 * ab)), int(min(h, ys[4] + 1.3 * ab))
+    xa, xb = int(max(0, x - 3.6 * ab)), int(min(w, x + 3.6 * ab))
+    if b - a < 5 * ab or xb - xa < 4 * ab:
+        return None
+    mit, ohne = seite.maske[a:b, xa:xb].copy(), seite.ohne_linien(a, b, xa, xb, ys)
+    linie = [int(round(v - a)) for v in ys]
+    x0, dicke = x - xa, max(2, int(round(ab * 0.12)) + 1)
+
+    # Was jenseits eines Taktstrichs steht (Fähnchen der letzten Note), gehört nicht dazu. Er ist im Foto etwas schief,
+    # aber schmal, und zur Taktangabe hin ist daneben nichts – anders als bei den Bögen von 6 und 8 oder den Hälsen
+    # der 4, die übereinander auch eine volle Spalte ergeben. Die Taktangabe steht rechts von ihm.
+    frei = [r for r in range(linie[0], linie[4]) if min(abs(r - v) for v in linie) > dicke]
+    links, rechts, nah = 0, mit.shape[1], int(0.35 * ab)
+    for c in np.flatnonzero(cv2.dilate(mit, np.ones((1, 3), np.uint8))[linie[0]:linie[4]].mean(axis=0) > 0.92):
+        davor = c < x0 + 0.9 * ab
+        schmal = mit[frei, max(0, c - nah):c + nah + 1].sum(axis=1) <= 0.35 * ab
+        rand = [int(np.flatnonzero(mit[r, c:] == 0)[0]) if davor else int(np.flatnonzero(mit[r, :c + 1][::-1] == 0)[0])
+                for r in frei if mit[r, c] and not mit[r, c:].all() and not mit[r, :c + 1].all()]
+        dick = int(np.median(rand)) if rand else 0
+        daneben = ohne[frei, c + dick + 1:c + dick + 1 + nah] if davor else ohne[frei, max(0, c - dick - nah):max(0, c - dick)]
+        if schmal.mean() > 0.6 and daneben.size and daneben.mean() < 0.04:
+            links, rechts = (max(links, c + dick), rechts) if davor else (links, min(rechts, c - dick + 1))
+    for m in (mit, ohne):
+        m[:, :links], m[:, rechts:] = 0, 0
+
+    def spalten(o, u, luecke=0.3):
+        """Zusammenhängende Tinte (Lücken bis luecke Linienabstände) in den Zeilen o..u, die x am nächsten liegt: (von, bis)."""
+        da = np.flatnonzero(ohne[max(0, o):u].any(axis=0))
+        gruppen = np.split(da, np.flatnonzero(np.diff(da) > luecke * ab + 1) + 1) if len(da) else []
+        abstand = {(int(g[0]), int(g[-1])): max(g[0] - x0, x0 - g[-1], 0) for g in gruppen}
+        beste = min(abstand, key=abstand.get, default=None)
+        return beste if beste is not None and abstand[beste] < 1.0 * ab else None
+
+    # „C“ reicht nur von der zweiten bis zur vierten Linie; bei „¢“ ragt bloß der Strich darüber hinaus. (Bogen und
+    # Punkt des C hängen nur an den Notenlinien zusammen: größere Lücke.)
+    innen = spalten(linie[1], linie[3], 0.7)
+    if innen and 1.2 * ab <= innen[1] - innen[0] <= 2.8 * ab and innen[0] > 0 and innen[1] < mit.shape[1] - 1:
+        breite = innen[1] - innen[0]
+        bogen = mit[linie[1]:linie[3], innen[0]:innen[0] + int(0.45 * breite) + 1]
+        hohl = mit[linie[2] + dicke:linie[2] + int(0.45 * ab), innen[0] + int(0.4 * breite):innen[1] - int(0.3 * breite)]
+        rand = [np.flatnonzero(ohne[o:u, innen[0]:innen[1] + 1].any(axis=0)) for o, u in (
+            (int(linie[0] + 0.25 * ab), int(linie[1] - 0.35 * ab)), (int(linie[3] + 0.35 * ab), int(linie[4] - 0.25 * ab)))]
+        # was über das C hinausragt, ist nur der Strich in der Mitte – am Rand wäre es ein Notenhals
+        if (all(not len(r) or r[-1] - r[0] <= 0.45 * ab and 0.25 * breite < (r[0] + r[-1]) / 2 < 0.8 * breite for r in rand)
+                and bogen.any(axis=1).mean() > 0.8 and hohl.size and hohl.mean() < 0.6):      # kein Notenkopf
+            kern = mit[linie[1]:linie[3], innen[0] + breite // 3:innen[1] - breite // 4].mean(axis=0)
+            return (2, 2, "cut", 0.9) if len(kern) and kern.max() > 0.9 else (4, 4, "common", 0.9)
+
+    def ziffer(oben):
+        """(Zahl, Sicherheit) über bzw. unter der Mittellinie. Ober- und Unterkante der Ziffern liegen auf den Notenlinien:
+        Ganz ohne Linien fehlen ihnen Stücke, mit Linien stören die Stummel. Deshalb zwei Fassungen, in denen Linien
+        nur zwischen der Tinte der Ziffer stehen bleiben; sind sich beide einig, stimmt es fast immer."""
+        o, u = (0, linie[2]) if oben else (linie[2], b - a)
+        lage = spalten(o, u)
+        if lage is None or not 0.3 * ab <= lage[1] - lage[0] <= 3.4 * ab:
+            return None, 0.0
+        zeilen = np.flatnonzero(ohne[o:u, lage[0]:lage[1] + 1].any(axis=1)) + o
+        o1 = max(0, min(zeilen[0], linie[0 if oben else 2]) - dicke // 2)
+        u1 = min(b - a, max(zeilen[-1], linie[2 if oben else 4]) + dicke // 2 + 1)
+        m, z = mit[o1:u1, lage[0]:lage[1] + 1], ohne[o1:u1, lage[0]:lage[1] + 1]
+        k = max(3, int(0.55 * ab))
+        eng = cv2.morphologyEx(np.pad(z, ((0, 0), (k, k))), cv2.MORPH_CLOSE, np.ones((1, k), np.uint8))[:, k:-k]
+        nah = cv2.dilate(z, np.ones((3, 1), np.uint8))
+        weit = np.maximum.accumulate(nah, axis=1) & np.maximum.accumulate(nah[:, ::-1], axis=1)[:, ::-1]
+        gelesen = {}
+        for fassung in (z | (eng & m), z | (weit & m)):
+            text, sicher = _ocr_zeile(np.where(fassung > 0, 0, 255).astype(np.uint8), mit_wert=True)
+            zahl = re.sub(r"[^0-9]", "", re.sub(r"[Oo]", "0", re.sub(r"[lI|]", "1", text)))
+            zahl = re.sub(r"^(4|11|41)2$", "12", zahl)              # „12“: Die 1 berührt oft die 2
+            if zahl and int(zahl) in (TAKTZAEHLER if oben else TAKTNENNER):
+                gelesen.setdefault(int(zahl), []).append(sicher)
+        if not gelesen:
+            return None, 0.0
+        zahl = max(gelesen, key=lambda n: (len(gelesen[n]), max(gelesen[n])))
+        einig = len(gelesen[zahl]) == 2
+        return zahl, max(gelesen[zahl]) if einig else 0.7 * max(gelesen[zahl]) / len(gelesen)
+
+    (zaehler, s1), (nenner, s2) = ziffer(True), ziffer(False)
+    if zaehler is None or nenner is None:
+        return None
+    # 2/8 gibt es fast nie: eher ist die 1 von „12/8“ verloren gegangen
+    return zaehler, nenner, "", min(s1, s2) * (0.7 if (zaehler, nenner) == (2, 8) or zaehler == 1 else 1)
+
+
+def taktart_nach(seite, x0, y, stuecke=1):
+    """Steht rechts von x0 (Taktstrich) als Nächstes eine Taktangabe? stuecke: so viele Zeichen dürfen davor stehen,
+    dieses mitgezählt (Vorzeichen einer neuen Tonart). Rückgabe (x der Mitte, Ergebnis wie taktart_bei, Zahl der Zeichen
+    davor) oder None."""
+    ab, w = seite.ab, seite.maske.shape[1]
+    ys = seite.linien_bei(x0 + ab, y)
+    a, xa, xb = int(ys[0] - 0.4 * ab), int(x0 + 2), int(min(w, x0 + 3.6 * ab + 2.2 * ab * stuecke))
+    if a < 0 or xb - xa < 1.5 * ab:
+        return None
+    m = seite.ohne[a:int(ys[4] + 0.4 * ab), xa:xb]
+    spalten = cv2.morphologyEx(np.pad(m.any(axis=0).astype(np.uint8), int(ab))[None], cv2.MORPH_CLOSE,
+                               np.ones((1, max(3, int(0.45 * ab))), np.uint8))[0][int(ab):-int(ab)]
+    kanten = np.flatnonzero(np.diff(np.concatenate([[0], spalten, [0]])))
+    for davor, (c0, c1) in enumerate(list(zip(kanten[::2], kanten[1::2]))[:stuecke]):
+        zeilen = np.flatnonzero(m[:, c0:c1].any(axis=1))
+        mitte = a + (zeilen[0] + zeilen[-1]) / 2 if len(zeilen) else 0
+        # Ein C reicht von der zweiten bis zur vierten Linie, Ziffern füllen die ganze Zeile
+        if c1 < len(spalten) and 0.9 * ab <= c1 - c0 <= 3.1 * ab and len(zeilen) and zeilen[-1] - zeilen[0] > 1.7 * ab and abs(mitte - ys[2]) < 0.4 * ab:
+            erg = _taktart_an(seite, xa + (c0 + c1) / 2, y)
+            if erg and erg[3] >= 0.9:
+                return xa + (c0 + c1) / 2, erg, davor
+    return None
+
+
+def _schluessel_rand(seite, x, y):
+    """Rechter Rand des Schlüssels bei x (bis zur ersten Lücke) und ob der Rand sicher ist: Der Schlüssel steht am Anfang
+    der Notenlinien und ist nicht breiter als üblich – sonst kleben in engen Drucken schon Vorzeichen daran. homrs Lage
+    x ist nur ungefähr richtig."""
+    ab = seite.ab
+    ys = seite.linien_bei(x, y)
+    h, w = seite.maske.shape
+    anfang = seite.x_bereich(seite.system_bei(x, y))[0]
+    a, b, xa, xb = int(max(0, ys[0])), int(min(h, ys[4] + 1)), int(max(0, anfang - ab)), int(min(w, max(x, anfang) + 7 * ab))
+    m = seite.ohne_linien(a, b, xa, xb, ys)
+    spalten, luecke = m.any(axis=0), max(2, int(0.25 * ab))
+
+    def ende(i):
+        while i < len(spalten) and spalten[i:i + luecke].any():
+            i += 1
+        return i
+
+    def naechstes(i):
+        return i + int(np.argmax(spalten[i:])) if spalten[i:].any() else len(spalten)
+    i = naechstes(0)
+    while i < len(spalten) and ende(i) - i < 1.6 * ab:   # das erste Zeichen, das so breit ist wie ein Schlüssel
+        i = naechstes(ende(i))
+    e = ende(i)
+    if i < len(spalten) and xa + i <= anfang + 2 * ab and xa + i - 1.5 * ab <= x <= xa + e + 1.5 * ab:
+        p = naechstes(e)                               # die zwei Punkte des Bassschlüssels gehören dazu
+        if p < e + 0.6 * ab and ende(p) - p < 0.8 * ab:
+            zeilen = np.flatnonzero(np.diff(np.concatenate([[0], m[:, p:ende(p)].any(axis=1).astype(np.int8), [0]])))
+            if (zeilen[1::2] - zeilen[::2]).max() < 0.8 * ab:
+                e = ende(p)
+        return xa + e, e - i <= 3.3 * ab
+    return xa + ende(int(min(len(spalten), max(0, x - xa + 0.7 * ab)))), False
+
+
+def taktart_am_anfang(seite, x, y):
+    """Taktangabe am Zeilenanfang hinter dem Schlüssel bei x und den Vorzeichen: {"taktart_danach": wie taktart_nach,
+    "ohne_vorzeichen": True, wenn die Taktangabe sicher gleich auf den Schlüssel folgt}; einmal je Zeile gesucht."""
+    k = seite.system_bei(x, y)
+    if not hasattr(seite, "_anfang"):
+        seite._anfang = {}
+    if k not in seite._anfang:
+        rand, sicher = _schluessel_rand(seite, x, y)
+        fund = taktart_nach(seite, rand, y, 8)
+        seite._anfang[k] = {"taktart_danach": fund, "ohne_vorzeichen": bool(fund and fund[2] == 0 and sicher)}
+    return seite._anfang[k]
+
+
+def vorzeichen_hinter_schluessel(seite, x, x2, y):
+    """Steht zwischen dem Schlüssel bei x und dem nächsten Zeichen bei x2 (Taktangabe, Note) etwas, das ein Kreuz, ein
+    b oder ein Auflöser sein kann? Im Zweifel True."""
+    ab = seite.ab
+    ys = seite.linien_bei(x, y)
+    h, w = seite.maske.shape
+    a, b = int(max(0, ys[0] - 1.5 * ab)), int(min(h, ys[4] + 1.5 * ab))
+    xa, xb = int(max(0, x - 2 * ab)), int(min(w, x2 + ab))
+    if b - a < 5 * ab or xb - xa < 3 * ab:
+        return True
+    rand, sicher = _schluessel_rand(seite, x, y)
+    if not sicher:
+        return True
+    rechts = rand - xa
+    _, _, st, _ = cv2.connectedComponentsWithStats(seite.ohne_linien(a, b, xa, xb, ys), connectivity=8)
+    return any(s[3] >= 1.2 * ab and s[2] <= 1.8 * ab and rechts <= s[0] and s[0] + s[2] <= x2 - xa - 0.7 * ab for s in st[1:])
 
 
 def _anfang_bis(text, stueck):
@@ -1047,6 +1256,13 @@ def coda_suchen(seite):
             x, y = x + dx, y + dy
         return n
 
+    def hals_neben(rand, seite_x, y0, y1):
+        """Läuft dicht neben den Löchern ein Strich an ihrer ganzen Höhe entlang und dahinter weiter? (Ein Ring ist rund.)"""
+        for x in range(rand + seite_x, rand + seite_x * (2 + int(0.25 * ab)), seite_x):
+            if m[y0:y1, max(0, x - 1):x + 2].any(axis=1).mean() > 0.95 and max(lauf(x, y0 - 1, 0, -1), lauf(x, y1, 0, 1)) >= 0.6 * ab:
+                return True
+        return False
+
     funde = []
     for a in L:                                         # a = das Loch links oben
         for b in (q for q in nahe(a) if q is not a and neben(a, q, True)):
@@ -1066,6 +1282,8 @@ def coda_suchen(seite):
                     arme = [lauf(sx, y0 - 1, 0, -1), lauf(sx, y1, 0, 1), lauf(x0 - 1, sy, -1, 0), lauf(x1, sy, 1, 0)]
                     if min(arme) < 0.12 * ab or sum(1 for n in arme if n >= 0.3 * ab) < 3:
                         continue                        # Ring und Arme: das Kreuz ragt auf allen Seiten hinaus
+                    if hals_neben(x0, -1, y0, y1) and hals_neben(x1 - 1, 1, y0, y1):
+                        continue                        # Balken von Zweiunddreißigsteln: links und rechts laufen Hälse weiter
                     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
                     if any(abs(f["x"] - cx) < ab and abs(f["y"] - cy) < ab for f in funde):
                         continue
@@ -1464,6 +1682,56 @@ def taktstriche(seite, k, mit_anteil=False):
         else:
             x += 1
     return (striche, anteil) if mit_anteil else striche
+
+
+def strichgruppen(seite, k):
+    """Taktstriche von System k im Bild, eng nebeneinander stehende zusammen: Liste {x0, x1, art} von links nach rechts,
+    art = "einfach", "doppelt" (zwei dünne), "schluss" (dünn, dick) oder "anders" (Wiederholungen, dicke Striche).
+    Ein Taktstrich reicht genau von der ersten bis zur fünften Linie, und rechts von ihm ist frei; links kann ein
+    Fähnchen anstoßen. Notenhälse, die durch alle Linien laufen, haben an einem Ende einen Kopf oder Balken neben sich
+    oder ragen hinaus. (An 840 Taktstrichen und 1470 anderen Strichen gemessen: 11 übersehen, keiner verwechselt.)"""
+    zwischen = seite.__dict__.setdefault("_strichgruppen", {})
+    if k in zwischen:
+        return zwischen[k]
+    ab, ohne = seite.ab, seite.ohne
+    h, w = seite.maske.shape
+    xs = np.arange(w)
+    oben, unten = (np.asarray(seite.systeme[k][i]["verlauf"](xs), dtype=float) for i in (0, 4))
+    spalten = np.cumsum(cv2.dilate(seite.maske, np.ones((1, 3), np.uint8)), axis=0, dtype=np.int32)       # etwas schief ist erlaubt
+    a = np.clip(np.round(oben).astype(int), 1, h - 1)
+    b = np.clip(np.round(unten).astype(int), 1, h - 1)
+    voll = np.where(b > a, (spalten[b, xs] - spalten[a - 1, xs]) / np.maximum(1, b - a + 1), 0) >= 0.97
+    kanten = np.flatnonzero(np.diff(np.concatenate([[0], voll.astype(int), [0]])))
+    nah = max(2, int(0.13 * ab))
+
+    def tinte(z0, z1, s0, s1):
+        """Anteil der Bildzeilen z0..z1, in denen zwischen den Spalten s0 und s1 etwas steht (ohne Notenlinien)."""
+        teil = ohne[max(0, z0):max(0, z1), max(0, s0):max(0, s1)]
+        return float(teil.any(axis=1).mean()) if teil.size else 0.0
+
+    gruppen = []
+    for x0, x1 in zip(kanten[::2] + 1, kanten[1::2] - 2):              # ohne die Verbreiterung
+        if not max(2, 0.09 * ab) <= x1 - x0 + 1 <= 0.9 * ab:
+            continue
+        o, u, rand = int(oben[x0]), int(unten[x0]), int(0.45 * ab)
+        if tinte(o - int(0.8 * ab), o - int(0.3 * ab), x0, x1 + 1) > 0.6 or tinte(u + int(0.3 * ab), u + int(0.8 * ab), x0, x1 + 1) > 0.6:
+            continue
+        seiten = [(x0 - 1 - nah, x0 - 1), (x1 + 2, x1 + 2 + nah)]
+        links, rechts = (tinte(o + int(0.2 * ab), u - int(0.2 * ab), *s) for s in seiten)
+        (ol, or_), (ul, ur) = ([tinte(z - rand, z + rand, *s) for s in seiten] for z in (o, u))
+        if links > 0.36 or rechts > 0.08 or ol > 0.45 or max(or_, ul, ur) > 0.25:
+            continue
+        if gruppen and x0 - gruppen[-1][-1][1] <= 0.95 * ab:
+            gruppen[-1].append((x0, x1))
+        else:
+            gruppen.append([(x0, x1)])
+    aus = []
+    for g in gruppen:
+        dick = tuple(bool(x1 - x0 + 1 >= 0.33 * ab) for x0, x1 in g)
+        art = {(False,): "einfach", (False, False): "doppelt", (False, True): "schluss"}.get(dick, "anders")
+        aus.append(dict(x0=int(g[0][0]), x1=int(g[-1][1]), art=art))
+    zwischen[k] = aus
+    return aus
 
 
 def leeres_zeilenende(seite, k):

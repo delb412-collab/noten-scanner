@@ -7,6 +7,7 @@ import sys
 
 import cv2
 import numpy as np
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "notenleser"))
 import bildpruefung as bp  # noqa: E402
@@ -306,7 +307,7 @@ def test_coda_und_segno_gefunden():
 
 
 def test_keine_falschen_coda_und_segno():
-    """Kein Coda-Kopf: Gitter aus Balken und Hälsen über der Zeile, „88“, Kreuz-Vorzeichen, hohle Noten auf
+    """Kein Coda-Kopf: Gitter aus Balken und Hälsen über der Zeile (auch eng, drei Balken), „88“, Kreuz-Vorzeichen, hohle Noten auf
     Hilfslinien. Kein Segno: Faulenzer (in der Zeile), dicker Taktstrich mit Fehlstellen, Akkord aus
     hohlen Noten, ein „Z“ und ein „%“ über der Zeile."""
     bild = _seite()
@@ -316,6 +317,11 @@ def test_keine_falschen_coda_und_segno():
         cv2.rectangle(bild, (460, a - 4 * AB + dy), (640, a - 4 * AB + dy + 8), 0, -1)
     for x in (460, 520, 580, 640):
         cv2.line(bild, (x, a - 4 * AB), (x, a), 0, 2)
+    # Zweiunddreißigstel: drei Balken und enge Hälse, dazwischen Löcher wie in einem Coda-Kopf
+    for dy in (0, 15, 30):
+        cv2.rectangle(bild, (1560, a - 4 * AB + dy), (1560 + 7 * 30, a - 4 * AB + dy + 9), 0, -1)
+    for i in range(8):
+        cv2.line(bild, (1560 + 30 * i, a - 4 * AB), (1560 + 30 * i, a + 2 * AB), 0, 2)
     cv2.putText(bild, "88", (800, a - 2 * AB), cv2.FONT_HERSHEY_DUPLEX, 1.6, 0, 3, cv2.LINE_AA)
     for x in (1100, 1118):                                     # Kreuz-Vorzeichen über der Zeile
         cv2.line(bild, (x, a - 4 * AB), (x, a - 2 * AB), 0, 2)
@@ -405,6 +411,143 @@ def test_kreuzkoepfe_und_andere_koepfe():
         assert fund and abs(fund["x"] - x) <= 0.25 * AB and abs(fund["y"] - y) <= 0.25 * AB, (x, y, fund)
     for x, y in andere:
         assert bp.kreuzkopf_bei(seite, x, y) is None, (x, y)
+
+
+def _mehrtaktpause(bild, x0, x1, y0, zahl, schrift=cv2.FONT_HERSHEY_TRIPLEX):
+    """Dicker Balken auf der mittleren Linie, die Zahl mittig über der Zeile (sie berührt sie fast)."""
+    cv2.rectangle(bild, (x0, y0 + 2 * AB - 7), (x1, y0 + 2 * AB + 7), 0, -1)
+    for x in (x0, x1):
+        cv2.line(bild, (x, y0 + AB), (x, y0 + 3 * AB), 0, 2)
+    (b, _), _ = cv2.getTextSize(str(zahl), schrift, 1.7, 4)
+    cv2.putText(bild, str(zahl), ((x0 + x1 - b) // 2, y0 - 4), schrift, 1.7, 0, 4)
+
+
+def test_zeile_mit_vielen_mehrtaktpausen():
+    """Die Balken verdecken die mittlere Notenlinie fast überall. Die Zeile wird trotzdem gefunden, die Zahlen gelesen."""
+    pytest.importorskip("rapidocr")
+    bild = _seite()
+    zahlen = {SYSTEME[0]: (4, 23, 8, 16, 32), SYSTEME[2]: (12, 2, 27, 40, 9)}
+    felder = [(110, 370), (430, 690), (750, 1010), (1070, 1330), (1390, 1650)]
+    for y0, reihe in zahlen.items():
+        for (x0, x1), z in zip(felder, reihe):
+            _mehrtaktpause(bild, x0, x1, y0, z)
+        _mehrtaktpause(bild, 1710, 1890, y0, 6)
+    seite = bp.Seite(bild)
+    assert sorted(round(float(s[2]["verlauf"](1000))) for s in seite.systeme) == pytest.approx([y0 + 2 * AB for y0 in SYSTEME], abs=2)
+    for y0, reihe in zahlen.items():
+        gelesen = [bp.mehrtaktpause_bei(seite, (x0 + x1) / 2, y0 + 2 * AB) for x0, x1 in felder]
+        assert [g and g[0] for g in gelesen] == list(reihe), gelesen
+        assert all(g[3] >= 0.5 for g in gelesen), gelesen
+
+
+def _taktangabe(bild, x, y0, oben="", unten=""):
+    """Taktangabe mit Mitte x: zwei Zahlen, die je zwei Zwischenräume füllen, oder „C“ bzw. „¢“ um die Mittellinie."""
+    m = y0 + 2 * AB
+    if oben in ("C", "¢"):
+        cv2.ellipse(bild, (x, m), (int(0.8 * AB), AB - 2), 0, 45, 315, 0, 5)
+        cv2.circle(bild, (x + int(0.5 * AB), m - int(0.55 * AB)), 5, 0, -1)
+        if oben == "¢":
+            cv2.line(bild, (x, m - int(1.5 * AB)), (x, m + int(1.5 * AB)), 0, 3)
+        return
+    for zahl, unterkante in ((oben, m), (unten, m + 2 * AB)):
+        (b, _), _ = cv2.getTextSize(str(zahl), cv2.FONT_HERSHEY_TRIPLEX, 1.8, 4)
+        cv2.putText(bild, str(zahl), (x - b // 2, unterkante - 1), cv2.FONT_HERSHEY_TRIPLEX, 1.8, 0, 4)
+
+
+def test_taktangaben_am_bild():
+    """Zähler, Nenner, C und ¢ werden gelesen, auch wenn die Stelle ungenau ist oder ein Fähnchen am Taktstrich hängt.
+    Hinter einem Taktstrich ohne Taktangabe wird keine gemeldet."""
+    pytest.importorskip("rapidocr")
+    bild, y0 = _seite(), SYSTEME[0]
+    angaben = {400: (3, 4), 720: (6, 8), 1040: (12, 8), 1360: "C", 1680: "¢"}
+    for strich, a in angaben.items():
+        _taktangabe(bild, strich + 45, y0, *(a if isinstance(a, tuple) else (a,)))
+        _note(bild, strich + 130, y0 + 2 * AB)
+    cv2.line(bild, (702, y0 - 10), (719, y0 + 25), 0, 3)                   # Fähnchen der Note davor
+    # Zeile 2: nichts davon ist eine Taktangabe
+    for strich, y, hohl in ((400, 2, False), (720, 4, True), (1040, 1, False)):
+        _note(bild, strich + 40, SYSTEME[1] + y * AB, hohl=hohl, punkt=True)
+    m = SYSTEME[1] + 2 * AB
+    cv2.ellipse(bild, (1400, m), (13, 10), -20, 0, 360, 0, -1)             # punktierte Note, Hals nach unten
+    cv2.line(bild, (1388, m), (1388, m + 4 * AB), 0, 2)
+    cv2.circle(bild, (1424, m - 10), 4, 0, -1)
+    cv2.ellipse(bild, (1722, m), (17, 10), 0, 0, 360, 0, 4)                # ganze Note
+    seite = bp.Seite(bild)
+    soll = {"C": (4, 4, "common"), "¢": (2, 2, "cut")}
+    for strich, a in angaben.items():
+        wahr = soll.get(a) or a + ("",)
+        for daneben in (0, -8, 12):
+            erg = bp.taktart_bei(seite, strich + 45 + daneben, y0 + 2 * AB)
+            assert erg and erg[:3] == wahr and erg[3] >= 0.8, (a, daneben, erg)
+        gefunden = bp.taktart_nach(seite, strich + 1, y0 + 2 * AB)
+        assert gefunden and gefunden[1][:3] == wahr and abs(gefunden[0] - strich - 45) < 0.4 * AB, (a, gefunden)
+    for strich in (400, 720, 1040, 1360, 1680):
+        assert bp.taktart_nach(seite, strich + 1, SYSTEME[1] + 2 * AB) is None, strich
+
+
+def _zeilenanfang(bild, y0, vorzeichen=0, angabe=(), geklebt=False):
+    """Schlüssel bei x = 120, dahinter Vorzeichen (b), Taktangabe und eine Note."""
+    cv2.ellipse(bild, (120, y0 + 2 * AB), (20, 55), 0, 0, 360, 0, 6)
+    cv2.line(bild, (104, y0 + 3 * AB), (136, y0 + int(0.6 * AB)), 0, 6)
+    x = 150 if geklebt else 170
+    for i in range(vorzeichen):
+        cv2.line(bild, (x, y0 + 8), (x, y0 + 50), 0, 2)
+        cv2.ellipse(bild, (x + 7, y0 + 42), (6 if not geklebt else 11, 8), 0, 0, 360, 0, 2)
+        x += 24
+    if angabe:
+        _taktangabe(bild, x + 20, y0, *angabe)
+    _note(bild, x + 110, y0 + 2 * AB)
+
+
+def test_taktangabe_am_zeilenanfang():
+    """Hinter dem Schlüssel: Taktangabe mit und ohne Vorzeichen davor, auch wenn die Lage des Schlüssels ungenau ist.
+    Kleben die Vorzeichen in einem engen Druck am Schlüssel, darf daraus nicht „keine Vorzeichen“ werden."""
+    pytest.importorskip("rapidocr")
+    a, b, c = SYSTEME
+    for daneben in (-25, 0, 25):
+        bild = _seite()
+        _zeilenanfang(bild, a, 2, (3, 4))
+        _zeilenanfang(bild, b, 0, (6, 8))
+        _zeilenanfang(bild, c, 1)
+        seite = bp.Seite(bild)
+        mit, ohne, nichts = (bp.taktart_am_anfang(seite, 120 + daneben, y + 2 * AB) for y in SYSTEME)
+        assert mit["taktart_danach"][1][:2] == (3, 4) and not mit["ohne_vorzeichen"], (daneben, mit)
+        assert ohne["taktart_danach"][1][:2] == (6, 8) and ohne["ohne_vorzeichen"], (daneben, ohne)
+        assert nichts == {"taktart_danach": None, "ohne_vorzeichen": False}, (daneben, nichts)
+    bild = _seite()
+    _zeilenanfang(bild, a, 2, (3, 4), geklebt=True)
+    assert not bp.taktart_am_anfang(bp.Seite(bild), 120, a + 2 * AB)["ohne_vorzeichen"]
+
+
+def test_strichgruppen():
+    """Taktstriche von Hälsen unterscheiden, die durch alle fünf Linien laufen; Doppel- und Schlussstrich erkennen."""
+    bild = _seite()
+    a, b, c = SYSTEME
+    cv2.line(bild, (729, a), (729, a + 4 * AB), 0, 2)                      # zweiter dünner Strich: Doppelstrich
+    cv2.rectangle(bild, (1910, c), (1920, c + 4 * AB), 0, -1)              # dünn und dick: Schlussstrich
+    cv2.line(bild, (1899, c), (1899, c + 4 * AB), 0, 2)
+    for x, oben, unten, kopf in ((500, a - 30, a + 4 * AB, a + 4 * AB), (860, a, a + 4 * AB + 30, a), (1500, b, b + 4 * AB, b)):
+        cv2.line(bild, (x, oben), (x, unten), 0, 2)
+        cv2.ellipse(bild, (x + (13 if kopf == oben or kopf == a else -13), kopf), (13, 9), -20, 0, 360, 0, -1)
+    seite = bp.Seite(bild)
+    lage = {round(float(s[0]["verlauf"](1000)) / 100): k for k, s in enumerate(seite.systeme)}
+    gruppen = [[(g["x0"] // 10 * 10, g["art"]) for g in bp.strichgruppen(seite, lage[y // 100])] for y in SYSTEME]
+    einfach = [(x, "einfach") for x in (390, 710, 1030, 1350, 1670, 1910)]
+    assert [g for g in gruppen[1] if g[0] > 100] == einfach
+    assert [g for g in gruppen[0] if g[0] > 100] == [(x, "doppelt" if x == 710 else art) for x, art in einfach]
+    assert [g for g in gruppen[2] if g[0] > 100] == einfach[:-1] + [(1890, "schluss")]
+
+
+def test_mehrtaktpause_nur_im_eigenen_takt():
+    """Zwei Mehrtaktpausen nebeneinander: Mit den Grenzen des Taktes zählt die richtige, auch bei ungenauer Stelle."""
+    pytest.importorskip("rapidocr")
+    bild, y0 = _seite(), SYSTEME[1]
+    _mehrtaktpause(bild, 470, 650, y0, 8)
+    _mehrtaktpause(bild, 790, 970, y0, 12)
+    seite = bp.Seite(bild)
+    assert bp.mehrtaktpause_bei(seite, 640, y0 + 2 * AB)[0] == 8
+    assert bp.mehrtaktpause_bei(seite, 730, y0 + 2 * AB, 721, 1039)[0] == 12
+    assert bp.mehrtaktpause_bei(seite, 700, y0 + 2 * AB, 401, 719)[0] == 8
 
 
 def _gabel(bild, x0, x1, y, oeffnung=1.0 * AB, crescendo=True, dicke=2):

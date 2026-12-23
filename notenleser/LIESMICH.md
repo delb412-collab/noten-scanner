@@ -10,9 +10,29 @@ und ergänzt eigene Prüfungen:
   fehlende Triolen werden über die Taktlänge korrigiert
 - Taktwechsel: Die Soll-Länge gilt je Taktart-Abschnitt und wird von Zeile zu Zeile übernommen.
   Der erste Takt nach einer Taktangabe wird nie „repariert“ (z. B. ein einzelner 2/4-Takt im
-  4/4-Stück); im MusicXML bekommt er seine eigene Taktart und der nächste Takt wieder die alte.
-  homr liest von Taktangaben nur den Nenner – „1/2“ wird zu 2/4, gleiche Länge wie früher zu
-  der früheren Schreibweise (2/2 nach 4/4 -> 4/4)
+  4/4-Stück); im MusicXML bekommt er seine eigene Taktart und der nächste Takt wieder die alte
+- Taktangaben am Bild (`taktart_bei`, `taktarten_bild`): homr liest nur den Nenner, schätzt den Zähler aus
+  den Takten danach (hinter der Angabe stehen aber oft nur Pausen) und wirft „3/4 nach 4/4“ als
+  Wiederholung weg. Zähler, Nenner, C und ¢ werden deshalb im Bild gelesen; Ziffern in zwei Fassungen
+  (Notenlinien verschieden weit entfernt), und nur wo sich beide einig sind, gilt das Bild. Angaben
+  mitten in der Zeile, die homr ganz übersieht (vor allem C und ¢), werden hinter dem Taktstrich gesucht
+  (`taktart_nach`). Widersprechen mindestens drei gleich lange Takte, gelten die Takte, und der erste wird
+  markiert. Auf gesetzten Prüfseiten (fünf Notenschriften, auch als nachgestelltes Handyfoto) 543 von 550
+  Angaben richtig, zwei falsche als unsicher erkannt; 143 von 145 übersehenen gefunden, an 677 Taktstrichen
+  ohne Angabe keine erfunden. Was im Bild nicht lesbar ist: „1/2“ wird zu 2/4, gleiche Länge wie früher zur
+  früheren Schreibweise (2/2 nach 4/4 -> 4/4)
+- Zeilenanfang (`taktart_am_anfang`, `zeilenanfang_bild`): Hinter dem Schlüssel wird ebenso nach einer Taktangabe
+  gesucht. Folgt sie im Bild gleich auf den Schlüssel, gibt es dort keine Vorzeichen: Eine handschriftlich gesetzte
+  „4/4“ hielt homr für zwei b, und die ganze Zeile stand in der falschen Tonart. Die erfundene Tonart fällt weg, samt
+  der Vorzeichen, die homr passend dazu gelesen hat. Gemessen an rund 600 Zeilenanfängen (Violin- und Bassschlüssel):
+  534 von 543 Taktangaben gefunden (jeweils auch mit ungenauer Lage), keine erfunden, keine echte Tonart übergangen
+- Tonart ohne Vorzeichen (`tonart_ohne_vorzeichen`): Steht am Zeilenanfang hinter dem Schlüssel nichts, obwohl
+  der Druck die Tonart sonst in jeder Zeile wiederholt, gilt ab hier C-Dur (homr meldet das nicht zuverlässig)
+- Taktstriche am Bild (`strichgruppen`): Doppel- und Schlussstriche werden am Bild bestimmt (in Fotos übersieht
+  homr leicht den zweiten dünnen Strich). Ein Taktstrich reicht genau von der ersten bis zur fünften Linie, und
+  rechts davon ist frei; an 840 Taktstrichen und 1470 Hälsen und Ziffern gemessen: 11 übersehen, keiner
+  verwechselt. Was homr hinter dem letzten Strich einer Zeile als Note liest, obwohl dort nur Tonart und
+  Taktart der nächsten Zeile stehen, fällt weg (`vorankuendigung_am_zeilenende`)
 - Triolen: homrs eigene Regel (Triolen in jedem zu kurzen Takt entfernen) ist ersetzt – Triolen
   fallen nur weg, wenn der Takt danach genau die Länge seines Taktart-Abschnitts hat
 - Neuer Teil mit Tonartwechsel mitten in der Zeile (Trio) wird erkannt
@@ -21,6 +41,9 @@ und ergänzt eigene Prüfungen:
   der Notensatz kein Vorzeichen. Sie werden nach Tonart und Taktregel eingetragen
 - Pause mit Tonhöhe: homr macht daraus eine Note – hier bleibt es eine Pause
 - Gegenprobe am Bild: Akkordnoten ohne Notenkopf (Hals, Tenutostrich, Dynamik) werden entfernt
+- Zeilen mit vielen Mehrtaktpausen: Die dicken Balken verdecken die mittlere Notenlinie, die Zeile wurde
+  ganz übersehen. Fehlt zwischen zwei und zwei Linien genau die mittlere, wird sie ergänzt
+  (`notenscanner/linien.py`)
 - Mehrtaktpausen am Bild (schon beim Lesen, damit die Taktprüfung davon weiß): moderner Balken
   mit Zahl darüber (auch „1“), Balken auf einer anderen Linie mit Zahl im System, alte
   Kirchenpausen-Blöcke mit Zahl darunter. Die Zahl im Bild gilt vor homrs Schätzung

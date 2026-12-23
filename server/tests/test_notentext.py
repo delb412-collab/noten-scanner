@@ -384,6 +384,36 @@ def test_gabeln_vom_bild_an_die_noten():
     assert any("Gabeln am Bild gelesen: 2× Crescendo, 2× Decrescendo" in z for z in nl.ZUSTAND["protokoll"]), nl.ZUSTAND["protokoll"]
 
 
+def test_gabel_bis_zum_taktstrich_dicht_hinter_der_letzten_note():
+    """Steht die letzte Note (Sechzehntel) dicht am Taktstrich, ist der Abstand zu ihr klein, obwohl die Gabel bis zum
+    Taktstrich geht: Ende am Taktende. Hört sie mitten im Takt kurz hinter einer Note auf, gilt sie bis zu dieser."""
+    pytest.importorskip("homr")
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    sys.path.insert(0, os.path.join(HIER, "..", "..", "tests"))
+    import test_bildpruefung as zeichnen
+    import bildpruefung as bp
+    import notenleser as nl
+    bild = np.full((2000, 2000), 255, np.uint8)
+    for y0 in ZEILEN[:2]:
+        for k in range(5):
+            cv2.line(bild, (80, y0 + k * AB), (1920, y0 + k * AB), 0, 2)
+        for x in STRICHE:
+            cv2.line(bild, (x, y0), (x, y0 + 4 * AB), 0, 2)
+    wurzel, lage = _viertel_takte()
+    dicht = STRICHE[1] - 28                              # letzte Note von Takt 1: gut einen Linienabstand vor dem Strich
+    note = wurzel.findall(".//measure")[0].findall("note")[3]
+    next(k for k in note if k.tag is ET.Comment).text = f" imgpos: {dicht}, {ZEILEN[0] + 2 * AB} "
+    unten = ZEILEN[0] + 7 * AB
+    zeichnen._gabel(bild, lage[(1, 1)] - 10, dicht + 14, unten, crescendo=True)
+    zeichnen._gabel(bild, lage[(3, 1)] - 10, lage[(3, 3)] + 14, unten, crescendo=False)
+    nl.ZUSTAND.update(protokoll=[], seite=bp.Seite(bild), kopf={})
+    wurzel = nl.gabeln_einsetzen(wurzel)
+    folge = [" ".join("N" if el.tag == "note" else {"crescendo": "<", "diminuendo": ">", "stop": "|"}[el.find("direction-type/wedge").get("type")]
+                      for el in takt if el.tag in ("note", "direction")) for takt in wurzel.iter("measure")]
+    assert folge[0] == "< N N N N |" and folge[2] == "> N N | N N", folge
+
+
 def test_gabel_ueber_den_zeilenwechsel_an_die_noten():
     """Ein Crescendo ab Takt 4, das in der nächsten Zeile bis zur 3. Note von Takt 5 weiterläuft, ist eine Gabel. Hat die
     Erkennung in der zweiten Zeile keine Noten, endet sie am Ende der ersten."""
@@ -472,11 +502,257 @@ def _laut_folge(wurzel):
     return folge
 
 
+def test_mehrtaktpause_unsichere_zahl_wird_markiert(monkeypatch):
+    """Es gilt die Zahl im Bild. Ist sie nicht lesbar oder unsicher und homr liest eine andere, ist der Takt markiert."""
+    pytest.importorskip("homr")
+    import bildpruefung as bp
+    import notenleser as nl
+    from homr.transformer.configs import Config
+    from homr.transformer.vocabulary import EncodedSymbol
+    monkeypatch.setattr(nl, "_bildpos", lambda s: (100.0, 200.0))
+
+    def lesen(rhythmus, ergebnis):
+        monkeypatch.setattr(bp, "mehrtaktpause_bei", lambda seite, x, y, von, bis: ergebnis)
+        nl.ZUSTAND.update(seite=types.SimpleNamespace(systeme=[], ab=AB), mehrtakt_cache={}, protokoll=[])
+        zeichen = [EncodedSymbol("barline"), EncodedSymbol(rhythmus, "_", "_", "_", "_", "upper"), EncodedSymbol("barline")]
+        s = nl.mehrtaktpausen_bild(zeichen, Config())[1]
+        return s.rhythm, getattr(s, "unsicher", None)
+    assert lesen("rest_10m", (4, 0, 90, 0.99)) == ("rest_4m", None)
+    assert lesen("rest_4m", (4, 0, 90, 0.3)) == ("rest_4m", None)                      # beide gleich: sicher genug
+    assert lesen("rest_10m", (4, 0, 90, 0.5)) == ("rest_4m", "Mehrtaktpause: 4 oder 10 Takte?")
+    assert lesen("rest_10m", (None, 0, 90, 0.0)) == ("rest_10m", "Mehrtaktpause, Anzahl im Bild nicht lesbar")
+    assert lesen("rest_1", (None, 0, 90, 0.0)) == ("rest_1", "Mehrtaktpause, Anzahl im Bild nicht lesbar")
+    assert lesen("rest_1", None) == ("rest_1", None)                                   # gewöhnliche Pause
+
+
+def _zeichen(*namen, taktart=None):
+    """Zeichenliste für eine Zeile: „note_4“, „barline“ …; „T3/4“ ist eine am Bild gelesene Taktangabe, „T/4“ eine, von
+    der nur der Nenner bekannt ist. Mit „@x“ dahinter steht die Lage im Bild fest."""
+    from homr.transformer.vocabulary import EncodedSymbol
+    aus = []
+    for name in namen:
+        name, _, x = name.partition("@")
+        art = {"TC": (4, 4, "common"), "T¢": (2, 2, "cut")}.get(name)
+        if name[0] == "T" and not art and name[1] != "/":
+            art = tuple(int(z) for z in name[1:].split("/")) + ("",)
+        if name[0] == "T":
+            s = EncodedSymbol(f"timeSignature/{art[1] if art else name[2:]}")
+            s.taktart = art
+        elif name.startswith(("note", "rest")):
+            s = EncodedSymbol(name, "C5" if name[0] == "n" else "_", "_", "_", "_", "upper")
+        else:
+            s = EncodedSymbol(name)
+        s.image_coordinates = (float(x), float(ZEILEN[0] + 2 * AB)) if x else None
+        s.tokens = (0,) * 6
+        aus.append(s)
+    return aus
+
+
+def _namen(zeichen):
+    art = lambda s: {"common": "TC", "cut": "T¢"}.get(s.taktart[2], f"T{s.taktart[0]}/{s.taktart[1]}") if getattr(s, "taktart", None) else s.rhythm.replace("timeSignature", "T")
+    return " ".join(art(s) for s in zeichen)
+
+
+def test_taktart_mit_gleichem_nenner_bleibt():
+    """„3/4 nach 4/4“ ist für homr dieselbe Taktangabe (es kennt nur den Nenner). Weg fällt nur, was sich nicht ändert."""
+    pytest.importorskip("homr")
+    import notenleser as nl
+    v, v3, v2, strich = ["note_4"] * 4, ["note_4"] * 3, ["note_4"] * 2, ["barline"]
+    lesen = lambda *namen: _namen([s for a in nl._ohne_wiederholte_angaben([[s] for s in _zeichen(*namen)]) for s in a if s.rhythm[0] == "t"])
+    assert lesen("T4/4", *v, *strich, "T3/4", *v3, *strich, "T3/4", *v3, *strich, "T4/4", *v) == "T4/4 T3/4 T4/4"
+    # nur Pausen dahinter: Die Angabe im Bild genügt
+    assert lesen("T4/4", *v, *strich, "T3/4", "rest_8m", *strich, "T4/4", "rest_10m") == "T4/4 T3/4 T4/4"
+    # im Bild nicht lesbar: Es zählt die Länge der Takte
+    assert lesen("T/4", *v, *strich, *v, *strich, "T/4", *v3, *strich, *v3, *strich, "T/4", *v3) == "T/4 T/4"
+    assert lesen("TC", *v, *strich, "T¢", *v, *strich, "T¢", *v, *strich, "TC", *v) == "TC T¢ TC"
+    # Vorankündigung am Zeilenende, gleich darauf am Anfang der nächsten Zeile noch einmal
+    assert lesen("T4/4", *v, *strich, "T2/4", "T2/4", *v2, *strich, *v2) == "T4/4 T2/4"
+
+
+def test_soll_laenge_nach_der_taktangabe_im_bild():
+    """Die Taktlänge kommt aus der Angabe im Bild; widersprechen ihr mindestens drei gleich lange Takte, gilt sie nicht."""
+    pytest.importorskip("homr")
+    from collections import Counter
+    from fractions import Fraction as F
+    import notenleser as nl
+
+    def soll(*namen, geerbt=None):
+        nl.ZUSTAND.update(protokoll=[], taktdauern=Counter(), soll_zuletzt=geerbt, zeilen_soll={}, zeile=1, taktart_cache=[], seite=None, debug=False)
+        zeile = _zeichen(*namen)
+        return dict(nl.soll_festlegen(zeile)), zeile
+    v, s = ["note_4"], ["barline"]
+    # Der einzige Takt nach der Angabe ist falsch gelesen (eine Viertel fehlt): Das Bild entscheidet
+    assert soll("T4/4", *v * 3, *s)[0] == {1: F(1)}
+    assert soll("T3/4", "rest_8m", *s, "T4/4", "rest_10m", *s, geerbt=F(1)) [0] == {1: F(3, 4), 2: F(1)}
+    # 2/4 nur für einen Takt, die Rückkehr zu 4/4 hat homr übersehen: Die Takte danach gelten
+    assert soll("T2/4", *v * 2, *s, *v * 4, *s, *v * 4, *s, *v * 4, *s)[0] == {1: F(1)}
+    # Im Bild 3/4 gelesen, aber alle vier Takte sind 4/4: die Angabe gilt nicht, der erste Takt wird markiert
+    laengen, zeile = soll("T3/4", *(v * 4 + s) * 4)
+    assert laengen == {1: F(1)} and zeile[0].taktart is None and "Taktart 3/4?" in zeile[1].unsicher
+    assert any("Taktart im Bild 3/4" in z for z in nl.ZUSTAND["protokoll"])
+
+
+def _mit_taktart(*takte):
+    """Stück aus (Taktart oder None, Viertel im Takt, Zeichen oder None = nicht am Bild gelesen)."""
+    aus = []
+    for angabe, viertel, zeichen in takte:
+        zeit = ""
+        if angabe:
+            symbol = f' symbol="{zeichen}"' if zeichen else ""
+            vermerk = "" if zeichen is None else "<!-- am Bild gelesen -->"
+            zeit = f"<time{symbol}><beats>{angabe[0]}</beats><beat-type>{angabe[1]}</beat-type>{vermerk}</time>"
+        erster = "<attributes><divisions>4</divisions></attributes>" if not aus else ""
+        aus.append(erster + (f"<attributes>{zeit}</attributes>" if zeit else "") + _note() * viertel)
+    innen = "".join(f'<measure number="{i + 1}">{x}</measure>' for i, x in enumerate(aus))
+    return ET.fromstring(f"<part>{innen}</part>", parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+
+
+def test_taktarten_am_bild_bleiben_wie_gedruckt():
+    pytest.importorskip("homr")
+    import notenleser as nl
+
+    def ordnen(*takte):
+        nl.ZUSTAND["protokoll"] = []
+        teil = _mit_taktart(*takte)
+        nl.taktarten_ordnen(teil)
+        assert not any(k.tag is ET.Comment for k in teil.iter()), "Vermerk nicht entfernt"
+        assert all(len(t.findall("attributes/time")) <= 1 for t in teil)
+        zeiten = [t.find("attributes/time") for t in teil]
+        return ["" if z is None else z.findtext("beats") + "/" + z.findtext("beat-type") + {"common": "C", "cut": "¢"}.get(z.get("symbol"), "") for z in zeiten]
+    # C und ¢ bleiben; dieselbe Angabe noch einmal (nächste Zeile) entfällt; 2/2 wird nicht zu 4/4
+    assert ordnen(((4, 4), 4, "common"), ((4, 4), 4, "common"), ((2, 2), 4, "cut"), (None, 4, None)) == ["4/4C", "", "2/2¢", ""]
+    # 2/4 für einen Takt, danach wieder C, das homr übersehen hat
+    assert ordnen(((4, 4), 4, "common"), ((2, 4), 2, ""), (None, 4, None), (None, 4, None)) == ["4/4C", "2/4", "4/4C", ""]
+    # nicht am Bild gelesen: wie bisher
+    assert ordnen(((4, 4), 4, None), ((2, 2), 4, None), ((3, 4), 3, None)) == ["4/4", "", "3/4"]
+    # die Taktart im zweiten <attributes> des ersten Takts wird geändert, nicht verdoppelt
+    assert ordnen(((1, 2), 2, None), (None, 2, None)) == ["2/4", ""]
+
+
+def _zeile_im_bild(strich2=False, inhalt=lambda bild, y0: None):
+    """Eine Notenzeile mit Taktstrichen bei STRICHE; strich2: der dritte ist ein Doppelstrich."""
+    cv2, np = pytest.importorskip("cv2"), pytest.importorskip("numpy")
+    import bildpruefung as bp
+    bild, y0 = np.full((1500, 2000), 255, np.uint8), ZEILEN[0]
+    for k in range(5):
+        cv2.line(bild, (80, y0 + k * AB), (1920, y0 + k * AB), 0, 2)
+    for x in STRICHE + ((STRICHE[2] - 10,) if strich2 else ()):
+        cv2.line(bild, (x, y0), (x, y0 + 4 * AB), 0, 2)
+    inhalt(bild, y0)
+    return bp.Seite(bild), np.zeros_like(bild)
+
+
+def test_taktstriche_und_uebersehene_taktangaben_am_bild(monkeypatch):
+    """Auf dem Foto liest homr statt des Doppelstrichs einen einfachen, übersieht ein „C“ mitten in der Zeile und gibt
+    die zweite von zwei Mehrtaktpausen an der Stelle der ersten an."""
+    pytest.importorskip("homr")
+    pytest.importorskip("rapidocr")
+    from homr.transformer.configs import Config
+    import notenleser as nl
+    sys.path.insert(0, os.path.join(HIER, "..", "..", "tests"))
+    import test_bildpruefung as zeichnen
+    monkeypatch.setattr(nl, "_bildpos", lambda s: s.image_coordinates)
+    a, b, c, d = STRICHE[1:5]
+
+    def malen(bild, y0):
+        zeichnen._mehrtaktpause(bild, STRICHE[0] + 140, a - 120, y0, 8)
+        zeichnen._mehrtaktpause(bild, a + 120, b - 120, y0, 12)
+        zeichnen._taktangabe(bild, b + 45, y0, "C")
+        zeichnen._note(bild, b + 130, y0 + 2 * AB)
+        zeichnen._note(bild, c + 60, y0 + 2 * AB)
+    seite, kopf = _zeile_im_bild(True, malen)
+    nl.ZUSTAND.update(protokoll=[], seite=seite, kopf_maske=kopf, zu_eingabe=lambda p: p, mehrtakt_cache={}, taktart_cache=[])
+    links = lambda x: x - 25                             # homr legt den Taktstrich etwas zu weit links ab
+    zeile = _zeichen("clef_G2", f"rest_8m@{STRICHE[0] + 200}", f"barline@{links(a)}", f"rest_10m@{STRICHE[0] + 260}",
+                     f"barline@{links(b)}", f"note_1@{b + 130}", f"barline@{links(c)}", f"note_1@{c + 60}", f"barline@{links(d)}")
+    cfg = Config()
+    zeile = nl.striche_bild(zeile, cfg)
+    assert _namen(zeile) == "clef_G2 rest_8m barline rest_10m doublebarline note_1 barline note_1 barline"
+    zeile = nl.taktarten_bild(nl.mehrtaktpausen_bild(zeile, cfg), cfg)
+    assert _namen(zeile) == "clef_G2 rest_8m barline rest_12m doublebarline TC note_1 barline note_1 barline"
+    assert _namen(nl.taktarten_bild(zeile, cfg)) == _namen(zeile)                # noch einmal: nichts doppelt
+    assert not any("übersprungen" in z for z in nl.ZUSTAND["protokoll"]), nl.ZUSTAND["protokoll"]
+
+
+def test_vorankuendigung_am_zeilenende_ist_keine_note(monkeypatch):
+    """Hinter dem letzten Taktstrich steht nur die Tonart der nächsten Zeile: Die Note, die homr dort liest, fällt weg.
+    Steht dort wirklich ein Notenkopf (Zeile ohne Taktstrich am Ende), bleibt alles."""
+    pytest.importorskip("homr")
+    cv2 = pytest.importorskip("cv2")
+    import notenleser as nl
+    monkeypatch.setattr(nl, "_bildpos", lambda s: s.image_coordinates)
+    ende = STRICHE[-2]
+
+    def malen(bild, y0):
+        cv2.rectangle(bild, (ende + 140, 0), (1999, 1499), 255, -1)               # kurz dahinter ist die Zeile zu Ende
+        for k in range(2):
+            cv2.line(bild, (ende + 30 + 22 * k, y0 + 10), (ende + 30 + 22 * k, y0 + 50), 0, 2)
+            cv2.circle(bild, (ende + 36 + 22 * k, y0 + 44), 6, 0, 2)
+    seite, kopf = _zeile_im_bild(False, malen)
+    nl.ZUSTAND.update(protokoll=[], seite=seite, kopf_maske=kopf, zu_eingabe=lambda p: p)
+    namen = ["clef_G2", f"note_1@{ende - 150}", f"barline@{ende - 25}", f"keySignature_-2@{ende + 40}", f"note_4.@{ende + 90}", f"barline@{ende - 300}"]
+    assert _namen(nl.vorankuendigung_am_zeilenende(_zeichen(*namen))) == "clef_G2 note_1 barline"
+    assert any("Hinter dem letzten Taktstrich" in z for z in nl.ZUSTAND["protokoll"])
+    cv2.ellipse(kopf, (ende + 90, ZEILEN[0] + 2 * AB), (12, 9), 0, 0, 360, 1, -1)
+    assert len(nl.vorankuendigung_am_zeilenende(_zeichen(*namen))) == len(namen)
+
+
+def test_tonart_ohne_vorzeichen_am_zeilenanfang(monkeypatch):
+    """Der Druck wiederholt die Tonart in jeder Zeile, hier steht hinter dem Schlüssel nichts: C-Dur. Stehen die
+    Vorzeichen nur in der ersten Zeile oder steht etwas hinter dem Schlüssel, ändert sich nichts."""
+    pytest.importorskip("homr")
+    cv2 = pytest.importorskip("cv2")
+    from homr.transformer.configs import Config
+    import notenleser as nl
+    monkeypatch.setattr(nl, "_bildpos", lambda s: s.image_coordinates)
+
+    def lesen(tonart=-2, je_zeile=True, vorzeichen=False, name="note_1"):
+        def malen(bild, y0):
+            cv2.ellipse(bild, (120, y0 + 2 * AB), (18, 55), 0, 0, 360, 0, 6)       # Schlüssel
+            cv2.line(bild, (104, y0 + 3 * AB), (136, y0 + 12), 0, 6)
+            if vorzeichen:
+                cv2.line(bild, (170, y0 + 8), (170, y0 + 50), 0, 2)
+                cv2.circle(bild, (176, y0 + 44), 6, 0, 2)
+        seite, _ = _zeile_im_bild(False, malen)
+        nl.ZUSTAND.update(protokoll=[], seite=seite, tonart=tonart, tonart_je_zeile=je_zeile, zeile=4)
+        return _namen(nl.tonart_ohne_vorzeichen(_zeichen("clef_G2@120", f"{name}@300", "barline@500"), Config()))
+    assert lesen() == "clef_G2 keySignature_0 note_1 barline" and nl.ZUSTAND["tonart"] == 0
+    assert lesen(je_zeile=False) == lesen(tonart=0) == lesen(vorzeichen=True) == "clef_G2 note_1 barline"
+    assert lesen(name="keySignature_-3") == "clef_G2 keySignature_-3 barline" and nl.ZUSTAND["tonart"] == -3 and nl.ZUSTAND["tonart_je_zeile"]
+
+
+def test_erfundene_tonart_statt_der_taktangabe(monkeypatch):
+    """homr hält eine handschriftlich gesetzte „4/4“ für zwei b und meldet keine Taktart. Im Bild folgt die Taktangabe
+    gleich auf den Schlüssel: Sie wird eingesetzt, die Tonart verworfen. Stehen Vorzeichen da, bleibt die Tonart."""
+    pytest.importorskip("homr")
+    pytest.importorskip("rapidocr")
+    from homr.transformer.configs import Config
+    import notenleser as nl
+    sys.path.insert(0, os.path.join(HIER, "..", "..", "tests"))
+    import test_bildpruefung as zeichnen
+    monkeypatch.setattr(nl, "_bildpos", lambda s: s.image_coordinates)
+
+    def lesen(*namen, vorzeichen=0, zeile=0, je_zeile=False):
+        seite, _ = _zeile_im_bild(False, lambda bild, y0: zeichnen._zeilenanfang(bild, y0, vorzeichen, (3, 4)))
+        nl.ZUSTAND.update(protokoll=[], seite=seite, tonart=0, tonart_je_zeile=je_zeile, zeile=zeile, taktart_cache=[])
+        zeichen = _zeichen(*namen, "note_4@320", "note_4@400", "barline@500")
+        zeichen[-3].pitch, zeichen[-3].lift = "E5", "b"                             # passend zur Tonart gelesen
+        zeichen[-2].pitch, zeichen[-2].lift = "F5", "#"                             # ein Kreuz, das wirklich dasteht
+        zeichen = nl.taktarten_bild(zeichen, Config())
+        assert not any("übersprungen" in z for z in nl.ZUSTAND["protokoll"]), nl.ZUSTAND["protokoll"]
+        return _namen(zeichen).replace("note_4 note_4 barline", " ".join(s.pitch + s.lift for s in zeichen if s.rhythm == "note_4"))
+    kopf = ("clef_G2@120", "keySignature_-2@180")
+    assert lesen(*kopf) == lesen(*kopf, zeile=3, je_zeile=True) == "clef_G2 keySignature_0 T3/4 E5_ F5#"
+    assert lesen(*kopf, zeile=3) == "clef_G2 T3/4 E5_ F5#"                         # die Tonart steht nur in Zeile 1
+    assert lesen(*kopf, "T/4@600") == "clef_G2 keySignature_0 T3/4 E5_ F5#"        # Lage der Taktangabe ganz falsch
+    assert lesen(*kopf, vorzeichen=2) == "clef_G2 keySignature_-2 T3/4 E5b F5#"
+
+
 def test_schlussstrich_duenn_und_dick():
     """homr schreibt jeden Schlussstrich als zwei dicke Striche. Richtig ist dünn-dick – auch damit der kürzere letzte Takt
     vor „Fine“ (Auftakt im nächsten Teil) nicht als unsicher gilt."""
     pytest.importorskip("homr")
-    import notenleser as nl
+    import notenleser  # noqa: F401  (setzt die Strichart beim Laden ein)
     from homr.transformer.vocabulary import EncodedSymbol
     from homr.music_xml_generator import XmlGeneratorArguments, generate_xml
     n = lambda: EncodedSymbol("note_4", "C5", "_", "_", "_", "upper")

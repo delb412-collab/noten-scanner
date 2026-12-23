@@ -252,18 +252,39 @@ def _bildpos(s):
 def _taktlaengen(voice):
     """Wie homr (Taktlänge je Taktangabe = Median der Takte bis zur nächsten Taktangabe), aber
     Mehrtaktpausen und Ganztaktpausen zählen nicht mit – homr rechnet sie als ganze Note, das
-    verfälscht in 2/4- oder 3/4-Stücken die Taktart."""
+    verfälscht in 2/4- oder 3/4-Stücken die Taktart. Ist die Taktangabe am Bild gelesen (taktarten_bild), gilt sie."""
     gefiltert = []
     for akkord in voice:
         if any(x.rhythm.startswith("rest_") and x.rhythm.endswith("m") or x.rhythm == "measureRest"
                for x in akkord.symbols):
             continue
         gefiltert.append(akkord)
-    return _taktlaengen_original(gefiltert)
+    teiler, laengen = _taktlaengen_original(gefiltert)
+    angaben = [a.symbols[0] for a in voice if a.symbols and a.symbols[0].rhythm.startswith("timeSignature")]
+    for i, s in enumerate(angaben[:len(laengen)]):
+        if getattr(s, "taktart", None):
+            laengen[i] = Fraction(*s.taktart[:2])
+    return teiler, laengen
 
 
 _taktlaengen_original = _mxg.find_division_and_time_signature_nominators
 _mxg.find_division_and_time_signature_nominators = _taktlaengen
+_taktangabe_original = _mxg.build_time_signature
+
+
+def _taktangabe(symbol, attributes, state):
+    """Wie homr; dazu das Zeichen (C, ¢) und ein Vermerk, wenn die Taktart am Bild gelesen ist (für taktarten_ordnen)."""
+    _taktangabe_original(symbol, attributes, state)
+    taktart = getattr(symbol, "taktart", None)
+    if taktart:
+        zeit = attributes.findall("time")[-1]
+        if taktart[2]:
+            zeit.set("symbol", taktart[2])
+        zeit.append(ET.Comment(AM_BILD))
+
+
+AM_BILD = " am Bild gelesen "
+_mxg.build_time_signature = _taktangabe
 
 import homr.transformer.vocabulary as _voc
 
@@ -301,6 +322,54 @@ def _triolen_pruefen(akkorde):
 
 
 _voc._fix_over_eager_tuplets = _triolen_pruefen
+
+
+def _ohne_wiederholte_angaben(akkorde):
+    """Ersatz für homrs _remove_redudant_clefs_keys_and_time_signatures: Schlüssel, Tonart und Taktart, die sich nicht
+    ändern (sie stehen in jeder Zeile wieder), entfallen. homr kennt von der Taktart aber nur den Nenner und wirft
+    „3/4 nach 4/4“ als Wiederholung weg. Hier zählt die am Bild gelesene Taktart oder, wenn sie fehlt, die Länge
+    der Takte dahinter."""
+    zeiten = [i for i, a in enumerate(akkorde) if a and a[0].rhythm.startswith("timeSignature")]
+
+    def laenge(von, bis):
+        """Häufigste Taktlänge in diesem Stück (None: nur Pausentakte oder keine klare Mehrheit)."""
+        dauern = [_voc._get_duration_of_measure(t) for t in _voc._group_into_measures(akkorde[von:bis])
+                  if not any(s.rhythm == "measureRest" or s.rhythm.startswith("rest_") and s.rhythm.endswith("m") for a in t for s in a)]
+        haeufig, anzahl = _haeufigste([d for d in dauern if d > 0])
+        return haeufig if haeufig is not None and 2 * anzahl > sum(d > 0 for d in dauern) else None
+
+    behalten, gilt = set(), None                       # gilt: (Zeichen homrs, am Bild gelesen, Länge)
+    for nr, i in enumerate(zeiten):
+        s, bis = akkorde[i][0], zeiten[nr + 1] if nr + 1 < len(zeiten) else len(akkorde)
+        if nr + 1 < len(zeiten) and not any(x.rhythm.startswith(("note", "rest", "measureRest")) for a in akkorde[i + 1:bis] for x in a):
+            continue                                    # sofort von der nächsten abgelöst (Vorankündigung am Zeilenende)
+        am_bild = getattr(s, "taktart", None)
+        L = Fraction(*am_bild[:2]) if am_bild else laenge(i + 1, bis)
+        if gilt is None or s.rhythm != gilt[0] or (am_bild and gilt[1] and am_bild != gilt[1]) or (
+                L is not None and gilt[2] is not None and L != gilt[2]) or (am_bild and gilt[2] is None):
+            behalten.add(id(s))
+            gilt = (s.rhythm, am_bild, L if L is not None else laenge(i + 1, bis))
+    schluessel, tonart, ergebnis = {}, "", []
+    for akkord in akkorde:
+        neu = []
+        for s in akkord:
+            if s.rhythm.startswith("clef"):
+                platz = "oben" if _voc.is_upper_or_has_no_position(s.position) else "unten"
+                if s.rhythm == schluessel.get(platz, ""):
+                    continue
+                schluessel[platz] = s.rhythm
+            elif s.rhythm.startswith("keySignature"):
+                if s.rhythm == tonart:
+                    continue
+                tonart = s.rhythm
+            elif s.rhythm.startswith("timeSignature") and id(s) not in behalten:
+                continue
+            neu.append(s)
+        ergebnis.append(neu)
+    return ergebnis
+
+
+_voc._remove_redudant_clefs_keys_and_time_signatures = _ohne_wiederholte_angaben
 
 
 # ----------------------------------------------------------------------------------------------
@@ -379,9 +448,15 @@ def soll_festlegen(symbole):
     Abschnitt 0 (vor der ersten Taktangabe der Zeile) übernimmt die Taktdauer vom Ende der vorigen
     Zeile – außer mindestens drei Takte sagen deutlich etwas anderes. Ein Abschnitt nach einer
     Taktangabe nimmt die häufigste Dauer seiner Takte (ohne den ersten Takt nach der Angabe; ist das
-    der einzige Takt, gilt seine Dauer). Ohne Vorgänger zählt wie bisher auch die Seite mit."""
+    der einzige Takt, gilt seine Dauer). Ohne Vorgänger zählt wie bisher auch die Seite mit.
+    Ist die Taktangabe am Bild gelesen (taktarten_bild), gilt sie – außer mindestens drei gleich lange Takte
+    widersprechen und keiner passt: Dann bleibt es bei den Takten, und der erste wird als unsicher markiert."""
     takte = takte_der_zeile(symbole)
     abschnitt, nach = taktart_abschnitte(symbole, takte)
+    angabe = {}                                        # Abschnitt -> Taktangabe an seinem Anfang
+    for k, (a, e) in enumerate(takte):
+        if nach[k]:
+            angabe[abschnitt[k]] = [s for s in symbole[a:e] if s.rhythm.startswith("timeSignature")][-1]
     dauern = [takt_dauer(symbole, a, e) for a, e in takte]
     seite = ZUSTAND.setdefault("taktdauern", Counter())
     geerbt = ZUSTAND.get("soll_zuletzt")
@@ -390,8 +465,10 @@ def soll_festlegen(symbole):
     for nr in sorted(set(abschnitt)):
         ks = [k for k in range(len(takte)) if abschnitt[k] == nr]
         gueltig = [k for k in ks if dauern[k][0] > 0 and not dauern[k][1] and not dauern[k][2]]
+        am_bild = getattr(angabe.get(nr), "taktart", None)
+        am_bild = Fraction(*am_bild[:2]) if am_bild else None
         if not gueltig:
-            soll[nr] = geerbt if nr == 0 else None
+            soll[nr] = geerbt if nr == 0 else am_bild
             continue
         innen = [k for k in gueltig if 0 < k < letzter and not nach[k]]
         werte = [dauern[k][0] for k in (innen or gueltig)]
@@ -422,6 +499,13 @@ def soll_festlegen(symbole):
                 soll[nr] = vorher
             else:
                 soll[nr] = None                        # unklar: lieber nichts ändern
+            if am_bild is not None and soll[nr] != am_bild:
+                if n1 >= 2 and dauern[ks[0]][0] == am_bild:
+                    pass                                # gilt nur für den ersten Takt, die Rückkehr hat homr übersehen
+                elif n1 >= 3 and am_bild not in alle:
+                    _taktart_strittig(symbole, angabe[nr], h1)
+                else:
+                    soll[nr] = am_bild
     ZUSTAND["zeilen_soll"] = soll
     if ZUSTAND.get("debug"):
         protokoll(f"  [debug] Zeile {ZUSTAND.get('zeile')}: Soll je Abschnitt {soll} (geerbt {geerbt}), Takte " +
@@ -696,16 +780,178 @@ def _pause(config, rhythmus, vorlage):
     return s
 
 
+def _striche_am_bild(symbole):
+    """{Stelle eines Taktstrich-Zeichens: Strichgruppe im Bild (bildpruefung.strichgruppen)} für eine Zeile. homr legt
+    das Zeichen bis zu zweieinhalb Linienabstände links vom Strich ab. Zeichen ohne passenden Strich fehlen."""
+    import bildpruefung
+    seite = ZUSTAND.get("seite")
+    stellen = [(i, _bildpos(s)) for i, s in enumerate(symbole) if s.rhythm.startswith(TAKTSTRICHE)]
+    stellen = [(i, p) for i, p in stellen if p]
+    if seite is None or not seite.systeme or not stellen:
+        return {}
+    k = Counter(seite.system_bei(*p) for _, p in stellen).most_common(1)[0][0]
+    gruppen, zu, n = bildpruefung.strichgruppen(seite, k), {}, 0
+    for i, (x, _) in stellen:
+        weit = [((g["x0"] - x) / seite.ab, j) for j, g in enumerate(gruppen) if j >= n]
+        passend = [(abs(d - 1.1), j) for d, j in weit if -1.2 <= d <= 3.2]
+        if passend:
+            j = min(passend)[1]
+            zu[i], n = gruppen[j], j + 1
+    return zu
+
+
+def _mit_rhythmus(symbol, rhythmus, config):
+    """Dasselbe Zeichen an derselben Stelle mit anderem Rhythmus-Token."""
+    import copy
+    x = copy.copy(symbol)
+    x.rhythm = rhythmus
+    if getattr(symbol, "tokens", None):
+        x.tokens = (config.rhythm_vocab[rhythmus],) + tuple(symbol.tokens[1:])
+    return x
+
+
+def _zeichen(config, rhythmus, vorlage):
+    """Neues Zeichen ohne Tonhöhe (Tonart, Taktart) an der Stelle der Vorlage."""
+    s = EncodedSymbol(rhythmus, coordinates=getattr(vorlage, "coordinates", None))
+    s.tokens = (config.rhythm_vocab[rhythmus], config.pitch_vocab[nonote], config.lift_vocab[nonote],
+                config.articulation_vocab[nonote], config.slur_vocab[nonote], config.position_vocab[nonote])
+    s.p_rhythm = 1.0
+    return s
+
+
+@_zugabe()
+def striche_bild(symbole, config):
+    """Art der Taktstriche am Bild prüfen: In Fotos übersieht homr leicht den zweiten dünnen Strich eines Doppelstrichs."""
+    neu = list(symbole)
+    for i, strich in _striche_am_bild(symbole).items():
+        gelesen = symbole[i].rhythm
+        art = {"einfach": "barline", "doppelt": "doublebarline", "schluss": "bolddoublebarline"}.get(strich["art"])
+        if art and art != gelesen and gelesen in ("barline", "doublebarline", "bolddoublebarline"):
+            neu[i] = _mit_rhythmus(symbole[i], art, config)
+            protokoll(f"Taktstrich im Bild: {art} statt {gelesen}")
+    return neu
+
+
+@_zugabe()
+def vorankuendigung_am_zeilenende(symbole):
+    """Hinter dem letzten Taktstrich einer Zeile steht oft noch die Tonart oder Taktart der nächsten Zeile. Der Decoder
+    macht daraus gern eine Note; sie verschöbe alle folgenden Takte um einen. Steht dort im Bild kein Notenkopf (und
+    keine Pause gelesen), fällt alles hinter dem Strich weg – die nächste Zeile beginnt ja mit denselben Angaben."""
+    import bildpruefung
+    striche = _striche_am_bild(symbole)
+    if not striche:
+        return symbole
+    i, strich = max(striche.items())
+    rest = [s for s in symbole[i + 1:] if s.rhythm.startswith(("note", "rest", "measureRest"))]
+    if not rest or any(not s.rhythm.startswith("note") for s in rest):
+        return symbole
+    seite, (_, y) = ZUSTAND["seite"], _bildpos(symbole[i])
+    k = seite.system_bei(strich["x1"], y)
+    if strich is not bildpruefung.strichgruppen(seite, k)[-1]:
+        return symbole
+    kopf, ys, ende = _kopfanteil(seite), seite.linien_bei(strich["x1"], y), seite.x_bereich(k)[1]
+    breite = (ende - strich["x1"]) / seite.ab
+    if kopf is None or breite > 12:
+        return symbole
+    if breite > 1.2:
+        mitte = (strich["x1"] + 0.6 * seite.ab + ende) / 2
+        if max(kopf(mitte, h, max(0.1, (breite - 1.6) / 2)) for h in np.arange(ys[0] - 4 * seite.ab, ys[4] + 4 * seite.ab, seite.ab / 2)) > 0.45:
+            return symbole
+    protokoll(f"Hinter dem letzten Taktstrich der Zeile {len(rest)} Note{'n' if len(rest) > 1 else ''} entfernt, wo im Bild keine steht")
+    return symbole[:i + 1]
+
+
+def _taktart_einsetzen(symbol, quelle):
+    """Taktart aus der Bildsuche ans Zeichen; quelle merkt sich den Fund (siehe _taktart_strittig)."""
+    symbol.taktart, symbol.quelle = tuple(quelle["taktart_danach"][1][:3]), quelle
+    return symbol
+
+
+def _vorzeichen_zuruecknehmen(symbole, ab, tonart, config):
+    """homr hat die Noten ab dieser Stelle passend zu einer Tonart gelesen, die gar nicht dasteht: Vorzeichen, die genau
+    dieser Tonart entsprechen, fallen weg (bis zur nächsten Tonangabe)."""
+    import copy
+    for i in range(ab, len(symbole)):
+        s = symbole[i]
+        if s.rhythm.startswith("keySignature"):
+            break
+        if s.rhythm.startswith("note") and s.pitch not in (nonote, empty) and LIFT_ALTER.get(s.lift, 0) == tonart_alter(tonart, s.pitch[0]) != 0:
+            symbole[i] = x = copy.copy(s)
+            x.lift = empty
+            if getattr(s, "tokens", None):
+                x.tokens = tuple(s.tokens[:2]) + (config.lift_vocab[empty],) + tuple(s.tokens[3:])
+
+
+@_zugabe()
+def zeilenanfang_bild(symbole, config):
+    """Taktangabe hinter dem Schlüssel am Bild suchen, wenn homr keine gelesen hat. Steht sie im Bild gleich hinter dem
+    Schlüssel, gibt es dort keine Vorzeichen: Eine handschriftlich gesetzte „4/4“ hält homr sonst für zwei b, und die
+    ganze Zeile stünde in der falschen Tonart."""
+    import bildpruefung
+    ende = next((i for i, s in enumerate(symbole) if s.rhythm.startswith(("note", "rest", "measureRest") + TAKTSTRICHE)), len(symbole))
+    schluessel = next((s for s in symbole[:ende] if s.rhythm.startswith("clef")), None)
+    pos = _bildpos(schluessel) if schluessel is not None else None
+    if ZUSTAND.get("seite") is None or pos is None:
+        return symbole
+    anfang, neu, zeile = bildpruefung.taktart_am_anfang(ZUSTAND["seite"], *pos), list(symbole), ZUSTAND.get("zeile", 0) + 1
+    fund = anfang["taktart_danach"]
+    if not fund or f"timeSignature/{fund[1][1]}" not in config.rhythm_vocab:
+        return symbole
+    if anfang["ohne_vorzeichen"]:
+        for i, s in reversed(list(enumerate(neu[:ende]))):
+            if s.rhythm.startswith("keySignature") and s.rhythm != "keySignature_0":
+                # Wiederholt der Druck die Tonart nicht in jeder Zeile, sagt eine Zeile ohne Vorzeichen nichts über sie
+                gilt = zeile == 1 or ZUSTAND.get("tonart_je_zeile")
+                _vorzeichen_zuruecknehmen(neu, i + 1, int(s.rhythm.split("_")[1]), config)
+                neu[i:i + 1] = [_mit_rhythmus(s, "keySignature_0", config)] if gilt else []
+                ende -= not gilt
+                protokoll(f"Zeile {zeile}: Tonart {s.rhythm.split('_')[1]} verworfen, hinter dem Schlüssel steht gleich die Taktangabe")
+    angabe = next((i for i, s in enumerate(neu[:ende]) if s.rhythm.startswith("timeSignature")), None)
+    if angabe is None:
+        neu.insert(ende, _taktart_einsetzen(_zeichen(config, f"timeSignature/{fund[1][1]}", schluessel), anfang))
+        protokoll(f"Taktart am Bild gefunden, die homr übersehen hat: {fund[1][0]}/{fund[1][1]} am Anfang von Zeile {zeile}")
+    elif not getattr(neu[angabe], "taktart", None):
+        neu[angabe] = _taktart_einsetzen(_mit_rhythmus(neu[angabe], f"timeSignature/{fund[1][1]}", config), anfang)
+    return neu
+
+
+@_zugabe()
+def taktangaben_suchen(symbole, config):
+    """Taktangaben mitten in der Zeile, die homr übersehen hat (besonders C und ¢), am Bild finden: Sie stehen gleich
+    hinter dem Taktstrich, nach einem Tonartwechsel hinter den Vorzeichen."""
+    import bildpruefung
+    seite = ZUSTAND.get("seite")
+    if seite is None:
+        return symbole
+    symbole = zeilenanfang_bild(symbole, config)
+    neu = {}
+    for i, strich in _striche_am_bild(symbole).items():
+        j = i + 1
+        while j < len(symbole) and not symbole[j].rhythm.startswith(("note", "rest", "measureRest", "timeSignature") + TAKTSTRICHE):
+            j += 1
+        if j >= len(symbole) or symbole[j].rhythm.startswith(("timeSignature",) + TAKTSTRICHE):
+            continue                                    # schon gelesen – oder Zeilenende
+        if "taktart_danach" not in strich:
+            wechsel = any(s.rhythm.startswith("keySignature") for s in symbole[i:j])
+            strich["taktart_danach"] = bildpruefung.taktart_nach(seite, strich["x1"], _bildpos(symbole[i])[1], 8 if wechsel else 1)
+        fund = strich["taktart_danach"]
+        if fund and f"timeSignature/{fund[1][1]}" in config.rhythm_vocab:
+            neu[j] = _taktart_einsetzen(_zeichen(config, f"timeSignature/{fund[1][1]}", symbole[i]), strich)
+            protokoll(f"Taktart am Bild gefunden, die homr übersehen hat: {fund[1][0]}/{fund[1][1]}")
+    return [x for i, s in enumerate(symbole) for x in ([neu[i], s] if i in neu else [s])]
+
+
 @_zugabe()
 def mehrtaktpausen_bild(symbole, config):
     """Mehrtaktpausen am Bild prüfen: Ist die einzige Pause eines Taktes ein Mehrtaktbalken (dicker
     Balken auf der Mittellinie), gilt die Zahl darüber – auch wenn homr eine andere Zahl oder gar
-    eine gewöhnliche Pause gelesen hat. „1“ bedeutet eine Ganztaktpause."""
+    eine gewöhnliche Pause gelesen hat. „1“ bedeutet eine Ganztaktpause. Ist die Zahl im Bild nicht lesbar
+    oder unsicher und homr liest eine andere, wird der Takt markiert: Eine falsche Pause heißt falsch einsetzen."""
     seite = ZUSTAND.get("seite")
     if seite is None:
         return symbole
     import bildpruefung
-    neu = list(symbole)
+    neu, striche = list(symbole), _striche_am_bild(symbole)
     for a, e in takte_der_zeile(symbole):
         idx = [i for i in range(a, e) if symbole[i].rhythm.startswith(("note", "rest"))]
         if len(idx) != 1 or not symbole[idx[0]].rhythm.startswith("rest") or any(
@@ -715,10 +961,18 @@ def mehrtaktpausen_bild(symbole, config):
         pos = _bildpos(s)
         if pos is None:
             continue
+        # Stehen zwei Mehrtaktpausen nebeneinander, gibt homr für die zweite gern die Lage der ersten an
+        von, bis = striche[a - 1]["x1"] if a - 1 in striche else None, striche[e]["x0"] if e in striche else None
+        angaben = [p[0] + seite.ab for p in (_bildpos(x) for x in symbole[a:idx[0]] if x.rhythm.startswith("timeSignature")) if p]
+        if von is not None and bis is not None and angaben and von < max(angaben) < bis:
+            von = max(angaben)
+        x, y = pos
+        if von is not None and bis is not None and not von <= x <= bis:
+            x = (von + bis) / 2
         zwischen = ZUSTAND.setdefault("mehrtakt_cache", {})
-        schluessel = (round(pos[0] / 4), round(pos[1] / 4))
+        schluessel = (round(x / 4), round(y / 4))
         if schluessel not in zwischen:
-            zwischen[schluessel] = bildpruefung.mehrtaktpause_bei(seite, *pos)
+            zwischen[schluessel] = bildpruefung.mehrtaktpause_bei(seite, x, y, von, bis)
         erg = zwischen[schluessel]
         if erg is None:
             continue
@@ -726,19 +980,103 @@ def mehrtaktpausen_bild(symbole, config):
         homr_n = int(s.rhythm[5:-1]) if s.rhythm.endswith("m") else None
         unsicher = None
         if n is None:
-            if homr_n is not None:
-                continue                               # Zahl unlesbar: homr behalten
-            n, unsicher = 1, "Mehrtaktpause, Anzahl im Bild nicht lesbar"
+            n, unsicher = homr_n or 1, "Mehrtaktpause, Anzahl im Bild nicht lesbar"
+        elif homr_n not in (None, n) and erg[3] < 0.7:
+            unsicher = f"Mehrtaktpause: {n} oder {homr_n} Takte?"
         rhythmus = "rest_1" if n == 1 else f"rest_{n}m"
-        if rhythmus == s.rhythm:
+        if rhythmus == s.rhythm and not unsicher:
             continue
         x = _pause(config, rhythmus, s)
-        x.korrektur = f"Mehrtaktpause im Bild gelesen: {n}"
+        if rhythmus != s.rhythm:
+            x.korrektur = f"Mehrtaktpause im Bild gelesen: {n}"
+            protokoll(f"Mehrtaktpause im Bild: {n} Takt(e) statt {s.rhythm}")
         if unsicher:
             x.unsicher = unsicher
         neu[idx[0]] = x
-        protokoll(f"Mehrtaktpause im Bild: {n} Takt(e) statt {s.rhythm}")
     return neu
+
+
+def _taktart_gemerkt(s):
+    """Eintrag {x, y, ergebnis} für die Taktangabe an der Stelle von s, nötigenfalls neu gelesen; None: Lage unbekannt.
+    (Nach dem Neulesen einer Zeile liegt dasselbe Zeichen ein paar Punkte daneben.)"""
+    import bildpruefung
+    seite, pos = ZUSTAND["seite"], _bildpos(s)
+    if pos is None:
+        return None
+    liste = ZUSTAND.setdefault("taktart_cache", [])
+    for m in liste:
+        if abs(m["x"] - pos[0]) < 1.5 * seite.ab and abs(m["y"] - pos[1]) < 3 * seite.ab:
+            return m
+    liste.append(dict(x=pos[0], y=pos[1], ergebnis=bildpruefung.taktart_bei(seite, *pos)))
+    return liste[-1]
+
+
+@_zugabe()
+def taktarten_bild(symbole, config):
+    """Taktangaben am Bild lesen (s.taktart = Zähler, Nenner, Zeichen). homr gibt nur den Nenner aus, gelegentlich
+    auch den falsch; den Zähler schätzt es aus den Takten danach."""
+    if ZUSTAND.get("seite") is None:
+        return symbole
+    symbole = taktangaben_suchen(symbole, config)
+    neu = list(symbole)
+    for i, s in enumerate(symbole):
+        if not s.rhythm.startswith("timeSignature") or getattr(s, "taktart", None):
+            continue
+        erg = (_taktart_gemerkt(s) or {}).get("ergebnis")
+        if erg is None or erg[3] < 0.8:
+            continue
+        rhythmus = f"timeSignature/{erg[1]}"
+        if rhythmus not in config.rhythm_vocab:
+            continue
+        if rhythmus != s.rhythm:
+            protokoll(f"Taktart im Bild: {erg[0]}/{erg[1]} statt …/{s.rhythm.split('/')[1]}")
+        neu[i] = _mit_rhythmus(s, rhythmus, config)
+        neu[i].taktart = tuple(erg[:3])
+    return neu
+
+
+@_zugabe()
+def tonart_ohne_vorzeichen(symbole, config):
+    """Beginnt eine Zeile mit einem Schlüssel ohne Vorzeichen dahinter, obwohl dieser Druck die Tonart sonst in jeder
+    Zeile wiederholt, gilt ab hier C-Dur/a-Moll. homr meldet das nicht zuverlässig: Ohne Meldung bliebe die alte Tonart
+    stehen, und vor jeder Note stünde ein Auflöser. (Stehen die Vorzeichen nur in der ersten Zeile, ändert sich nichts.)"""
+    seite, vorher = ZUSTAND.get("seite"), ZUSTAND.get("tonart") or 0
+    kopf = []
+    for s in symbole:
+        if s.rhythm.startswith(("note", "rest", "measureRest")) or s.rhythm.startswith(TAKTSTRICHE):
+            break
+        kopf.append(s)
+    hat_tonart = any(s.rhythm.startswith("keySignature") for s in kopf)
+    neu = list(symbole)
+    if seite is not None and vorher and not hat_tonart and kopf and kopf[0].rhythm.startswith("clef") and ZUSTAND.get("tonart_je_zeile"):
+        import bildpruefung
+        von = _bildpos(kopf[0])
+        bis = next((p for p in map(_bildpos, symbole[1:]) if p is not None), None)
+        if von and bis and bis[0] > von[0] and not bildpruefung.vorzeichen_hinter_schluessel(seite, von[0], bis[0], von[1]):
+            neu.insert(1, _zeichen(config, "keySignature_0", kopf[0]))
+            protokoll(f"Zeile {ZUSTAND.get('zeile', 0) + 1}: keine Vorzeichen hinter dem Schlüssel, Tonart C-Dur/a-Moll statt {vorher:+d}")
+    if hat_tonart and ZUSTAND.get("zeile", 0) > 0:
+        ZUSTAND["tonart_je_zeile"] = True
+    for s in neu:
+        if s.rhythm.startswith("keySignature"):
+            ZUSTAND["tonart"] = int(s.rhythm.split("_")[1])
+    return neu
+
+
+def _taktart_strittig(symbole, angabe, laenge):
+    """Die Takte widersprechen der am Bild gelesenen Taktart: ihr nicht folgen, den ersten Takt markieren."""
+    gelesen = "/".join(map(str, angabe.taktart[:2]))
+    merken = _taktart_gemerkt(angabe)
+    if merken:
+        merken["ergebnis"] = None
+    if getattr(angabe, "quelle", None):
+        angabe.quelle["taktart_danach"] = None
+    angabe.taktart = None
+    protokoll(f"Taktart im Bild {gelesen}, die Takte danach sind aber {laenge} lang")
+    ab = next(i for i, s in enumerate(symbole) if s is angabe)
+    note = next((s for s in symbole[ab:] if s.rhythm.startswith(("note", "rest"))), None)
+    if note is not None and not getattr(note, "unsicher", None):
+        note.unsicher = f"Taktart {gelesen}? Die Takte sind anders lang"
 
 
 def pausen_ohne_tonhoehe(symbole, config):
@@ -1119,9 +1457,12 @@ def _neue_predict(self, image):
         cfg = self.decoder.config
         out = nachlauf_entfernen(out)
         out = leeres_zeilenende(out)
+        out = vorankuendigung_am_zeilenende(out)
+        out = striche_bild(out, cfg)
         out = faulenzer_einsetzen(out, cfg)
         out = pausen_ohne_tonhoehe(out, cfg)
         out = mehrtaktpausen_bild(out, cfg)
+        out = taktarten_bild(out, cfg)
         soll_festlegen(out)
         achtelpausen_sammeln(out)
         out = abschnitt_anfang_pruefen(self.decoder, context, out, start_token, nonote_token)
@@ -1130,12 +1471,16 @@ def _neue_predict(self, image):
         out = mehrtaktpausen_bild(out, cfg)
         out = zeile_reparieren(self.decoder, context, out, start_token, nonote_token)
         out = leeres_zeilenende(out)
+        out = vorankuendigung_am_zeilenende(out)
+        out = striche_bild(out, cfg)
         out = ungueltige_ersetzen(out, cfg)
         out = faulenzer_einsetzen(out, cfg)
         out = pausen_ohne_tonhoehe(out, cfg)
         out = mehrtaktpausen_bild(out, cfg)
         out = hoeflichkeit_am_zeilenende(out)
         out = einsame_pause_fuellen(out, cfg)
+        out = taktarten_bild(out, cfg)                  # das Neulesen einer Zeile vergisst sie
+        out = tonart_ohne_vorzeichen(out, cfg)
         soll_merken(out)
         out = ganztaktpausen(out)
     for s in out:
@@ -1165,7 +1510,8 @@ def erkennen(bildpfad, schluessel_vorgabe=True, reparatur=True, melden=None):
     zwischenstand("Notenzeilen werden gesucht …", 0.0)
     ZUSTAND.update(schluessel=None, aktiv=schluessel_vorgabe, protokoll=[], reparatur=reparatur, zeile=0,
                    taktdauern=Counter(), auftakte=set(), vorige_zeile_ende="", soll_zuletzt=None,
-                   zeilen_soll={}, achtelpausen=[], mehrtakt_cache={}, seite=None, zeile_zu_seite=None, faulenzer=[], kopf={},
+                   zeilen_soll={}, achtelpausen=[], mehrtakt_cache={}, taktart_cache=[], tonart=0, tonart_je_zeile=False,
+                   seite=None, zeile_zu_seite=None, faulenzer=[], kopf={},
                    debug=bool(os.environ.get("NOTENLESER_DEBUG")))
     if reparatur:
         try:
@@ -2184,7 +2530,14 @@ def gabeln_einsetzen(wurzel):
     ab = seite.ab
     mitte_x = seite.bild.shape[1] / 2
     zeile = {k: i for i, k in enumerate(sorted(range(len(seite.systeme)), key=lambda k: float(seite.systeme[k][2]["verlauf"](mitte_x))))}
-    gesetzt = Counter()
+    gesetzt, striche = Counter(), {}
+
+    def vor_dem_strich(system, x):
+        """Kommt dicht hinter x ein Taktstrich?"""
+        if system not in striche:
+            striche[system] = [s["x0"] for s in bildpruefung.strichgruppen(seite, system)]
+        return any(-0.3 * ab <= a - x <= 1.5 * ab for a in striche[system])
+
     for teil in wurzel.iter("part"):
         takte = teil.findall("measure")
         je_system = _einheiten_je_system(takte, seite)
@@ -2234,18 +2587,20 @@ def gabeln_einsetzen(wurzel):
             if not vorne:
                 continue
             start = vorne[0]
-            # Ende: Endet die Gabel an einer Note, gilt sie bis zu deren Anfang; endet sie dahinter (vor dem
-            # Taktstrich oder der nächsten Note), bis zum Ende dieser Note.
+            # Ende: Endet die Gabel an einer Note, gilt sie bis zu deren Anfang; endet sie dahinter (vor dem Taktstrich
+            # oder der nächsten Note), bis zum Ende dieser Note. Steht die letzte Note dicht am Taktstrich (Sechzehntel),
+            # ist der Abstand zu ihr klein, obwohl die Gabel bis zum Taktstrich geht.
             ende = g
             if g.get("weiter") and noten(g["weiter"]["system"]):
                 ende = g["weiter"]                       # in der nächsten Zeile
                 zeile_noten = noten(ende["system"])
             davor = [(x, t, n) for x, t, n in zeile_noten if x <= ende["x1"] + 0.5 * ab]
             x, t, n = davor[-1] if davor else zeile_noten[0]
-            if ende["x1"] - x <= 1.0 * ab:
+            danach = [(t2, n2) for x2, t2, n2 in zeile_noten if t2 is t and x2 > x]
+            dahinter = ende["x1"] - x
+            if dahinter <= 0.3 * ab or (dahinter <= 1.0 * ab and (danach or not vor_dem_strich(ende["system"], ende["x1"]))):
                 stop = (t, n)
             else:
-                danach = [(t2, n2) for x2, t2, n2 in zeile_noten if t2 is t and x2 > x]
                 stop = danach[0] if danach else (t, None)
             if stelle(*stop) <= stelle(*start):         # sehr kurze Gabel unter einer Note: bis zu deren Ende
                 folgende = [(t2, n2) for x2, t2, n2 in zeile_noten if stelle(t2, n2) > stelle(*start)]
@@ -2562,14 +2917,15 @@ def schoene_taktart(laenge, nenner):
     return None, None
 
 
-def _zeit_setzen(takt, beats, beat_type):
-    """<time> im Takt setzen oder anlegen (Reihenfolge nach MusicXML: divisions, key, time, …)."""
-    attr = takt.find("attributes")
-    if attr is None:
-        attr = ET.Element("attributes")
-        takt.insert(0, attr)
-    zeit = attr.find("time")
+def _zeit_setzen(takt, beats, beat_type, zeichen=""):
+    """<time> im Takt setzen oder anlegen (Reihenfolge nach MusicXML: divisions, key, time, …). Der erste Takt hat
+    zwei <attributes> (homr schreibt <divisions> für sich): Eine vorhandene Taktart wird dort geändert, wo sie steht."""
+    zeit = takt.find("attributes/time")
     if zeit is None:
+        attr = takt.find("attributes")
+        if attr is None:
+            attr = ET.Element("attributes")
+            takt.insert(0, attr)
         zeit = ET.Element("time")
         pos = sum(1 for k in attr if k.tag in ("footnote", "level", "divisions", "key"))
         attr.insert(pos, zeit)
@@ -2577,6 +2933,9 @@ def _zeit_setzen(takt, beats, beat_type):
         ET.SubElement(zeit, "beat-type")
     zeit.find("beats").text = str(beats)
     zeit.find("beat-type").text = str(beat_type)
+    zeit.attrib.pop("symbol", None)
+    if zeichen:
+        zeit.set("symbol", zeichen)
 
 
 def taktarten_ordnen(teil):
@@ -2584,8 +2943,9 @@ def taktarten_ordnen(teil):
       - „1/2“ o. ä. -> übliche Schreibweise (2/4),
       - gleiche Länge wie eine frühere Taktart -> deren Schreibweise (2/2 nach 4/4 -> 4/4),
       - Wechsel für nur einen Takt (2/4-Takt im 4/4): der Takt bekommt seine eigene Taktart, der
-        nächste wieder die alte (homr übersieht die Rückkehr oft),
-      - doppelte Angaben ohne Änderung entfallen."""
+        nächste wieder die alte (falls homr die Rückkehr übersieht),
+      - doppelte Angaben ohne Änderung entfallen.
+    Was am Bild gelesen ist (Vermerk AM_BILD), bleibt genau so stehen, auch C und ¢."""
     takte = teil.findall("measure")
     divisions, laengen = 1, []
     for t in takte:
@@ -2600,6 +2960,25 @@ def taktarten_ordnen(teil):
             continue
         b, bt = int(zeit.findtext("beats")), int(zeit.findtext("beat-type"))
         laenge = Fraction(b, bt)
+        am_bild = [k_ for k_ in zeit if k_.tag is ET.Comment]
+        for k_ in am_bild:
+            zeit.remove(k_)
+        if am_bild:
+            zeichen = zeit.get("symbol", "")
+            if aktuell == (b, bt, zeichen):
+                for attr in takt.findall("attributes"):
+                    if attr.find("time") is zeit:
+                        attr.remove(zeit)
+                continue
+            folgende = [x for x in laengen[k + 1:k + 3] if x is not None]
+            if (aktuell and laengen[k] == laenge and folgende and set(folgende) == {Fraction(*aktuell[:2])} != {laenge}
+                    and not any(t.find("attributes/time") is not None for t in takte[k + 1:k + 3])):
+                _zeit_setzen(takte[k + 1], *aktuell)    # die Rückkehr zur alten Taktart hat homr übersehen
+                takte[k + 1].find("attributes/time").append(ET.Comment(AM_BILD))       # mit ihrem Zeichen (C, ¢)
+                protokoll(f"Taktwechsel nur für einen Takt: {b}/{bt}, danach wieder {aktuell[0]}/{aktuell[1]}")
+            bisher.append((b, bt))
+            aktuell = (b, bt, zeichen)
+            continue
         if b < 2:
             b, bt = schoene_taktart(laenge, bt)
             if b is None:
@@ -2619,9 +2998,9 @@ def taktarten_ordnen(teil):
                 _zeit_setzen(takte[k + 1], b, bt)
                 protokoll(f"Taktwechsel nur für einen Takt: {nb}/{nbt}, danach wieder {b}/{bt}")
                 bisher += [(nb, nbt), (b, bt)]
-                aktuell = (nb, nbt)                    # der nächste Takt bringt (b, bt) zurück
+                aktuell = (nb, nbt, "")                # der nächste Takt bringt (b, bt) zurück
                 continue
-        if aktuell == (b, bt):
+        if aktuell and aktuell[:2] == (b, bt):
             for attr in takt.findall("attributes"):
                 if attr.find("time") is zeit:
                     attr.remove(zeit)
@@ -2629,7 +3008,7 @@ def taktarten_ordnen(teil):
             continue
         _zeit_setzen(takt, b, bt)
         bisher.append((b, bt))
-        aktuell = (b, bt)
+        aktuell = (b, bt, "")
 
 
 def als_musicxml(stimmen, titel="", leere_weg=True, bild=None):

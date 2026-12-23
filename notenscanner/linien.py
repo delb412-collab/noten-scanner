@@ -329,7 +329,7 @@ def notensysteme_finden(maske: np.ndarray, abstand: float, dicke: float) -> list
     gruppen = []
     for s in range(anzahl):
         da = [(float(np.interp(s, sp[:, 0], sp[:, 1])), len(sp)) for sp in spuren if sp[0, 0] <= s <= sp[-1, 0]]
-        da.sort()
+        da = sorted(da + _verdeckte_mittellinien(sorted(da), abstand))
         ys = np.array([d[0] for d in da])
         laengen = np.array([d[1] for d in da])
         fenster = [i for i in range(len(ys) - 4)
@@ -444,6 +444,24 @@ def _linien_verfolgen(spitzen_je_streifen: list[np.ndarray], abstand: float) -> 
                 spuren.append(neu)
                 aktiv.append(neu)
     return [np.array(sp) for sp in spuren if len(sp) >= 3 and sp[-1][0] - sp[0][0] >= 4]
+
+
+def _verdeckte_mittellinien(da: list[tuple[float, int]], abstand: float) -> list[tuple[float, int]]:
+    """Der dicke Balken einer Mehrtaktpause liegt auf der mittleren Notenlinie und verdeckt sie. In Zeilen mit vielen
+    Pausentakten gibt es deshalb nur vier durchlaufende Spuren: Laufen die zwei darüber und die zwei darunter im
+    richtigen Abstand, wird die mittlere dazwischen ergänzt. da: (y, Länge) der Spuren, nach y geordnet."""
+    def spur_bei(y):
+        return any(abs(v - y) < 0.25 * abstand for v, _ in da)
+    neu = []
+    for i, (oben, laenge) in enumerate(da):
+        for unten, laenge2 in da[i + 1:]:
+            if unten - oben > 2.25 * abstand:
+                break
+            mitte = (oben + unten) / 2
+            if (unten - oben > 1.75 * abstand and not spur_bei(mitte)
+                    and spur_bei(oben - abstand) and spur_bei(unten + abstand)):
+                neu.append((mitte, min(laenge, laenge2)))
+    return neu
 
 
 def _gleiche_gerade(a: dict, b: dict, abstand: float) -> bool:
