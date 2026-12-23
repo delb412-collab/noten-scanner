@@ -58,6 +58,7 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     await s.waitForTimeout(300);
     const knoepfe = await s.$$eval("#takt-werkzeug [data-artikulation].an", (l) => l.map((b) => b.dataset.artikulation));
     pruefen(JSON.stringify(knoepfe) === JSON.stringify(["tenuto", "staccatissimo"]), "Keil ersetzt Staccato: " + JSON.stringify(knoepfe));
+    await s.waitForSelector("#partitur-noten:not([aria-busy])");
     const nachher = await s.$$eval("#partitur-noten g.artic", (l) => l.length);
     pruefen(nachher === 4, `Notenbild zeigt die neuen Artikulationen (${nachher})`);
     await s.click("#takt-rueckgaengig");
@@ -73,7 +74,7 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     pruefen(await s.isDisabled("#takt-kreuz"), "Bei einer Pause ist „× Kopf“ gesperrt");
     await s.click("#takt-noten .notenchip >> nth=2");
     await s.click("#takt-kreuz");
-    await s.waitForTimeout(300);
+    await s.waitForSelector("#partitur-noten:not([aria-busy])");
     let z = await s.evaluate(() => {
       const n = NotenXML.takt(Partitur._P.doc, 2).querySelectorAll("note")[2];
       return { kopf: (n.querySelector("notehead") || {}).textContent, reihe: Array.from(n.children).map((k) => k.tagName).join(" "),
@@ -89,6 +90,36 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     await s.waitForTimeout(300);
     z = await s.evaluate(() => NotenXML.takt(Partitur._P.doc, 2).querySelectorAll("note")[2].querySelector("notehead"));
     pruefen(z === null, "Noch einmal: wieder ein normaler Kopf");
+
+    // Schnell hintereinander tippen: Das Fenster zeigt jede Änderung sofort, das große Notenbild folgt danach genau einmal
+    await s.waitForSelector("#partitur-noten:not([aria-busy])");
+    z = await s.evaluate(async () => {
+      const feld = document.querySelector("#partitur-noten"), hoehe = () => Math.round(feld.querySelectorAll("g.measure")[1].querySelectorAll("g.notehead")[1].getBoundingClientRect().top);
+      let gezeichnet = 0;
+      new MutationObserver((l) => { if (l.some((m) => m.addedNodes.length)) gezeichnet += 1; }).observe(feld, { childList: true });
+      const namen = [], vorher = hoehe(), warte = (ms) => new Promise((f) => setTimeout(f, ms));
+      for (let i = 0; i < 3; i++) {
+        document.querySelector("#takt-runter").click();
+        namen.push(document.querySelector("#takt-noten .notenchip.gewaehlt .name, #takt-noten .notenchip.an .name, #takt-noten .notenchip[aria-pressed=true] .name").textContent);
+        await warte(60);
+      }
+      const sofort = [gezeichnet, feld.getAttribute("aria-busy"), hoehe() === vorher];
+      await warte(900);
+      const danach = [gezeichnet, feld.getAttribute("aria-busy"), hoehe() > vorher];
+      // Gleich nach einer Änderung einen Takt öffnen oder abspielen: Dann wird vorher gezeichnet
+      document.querySelector("#takt-runter").click();
+      feld.querySelectorAll("g.measure")[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await warte(0);
+      const blaettern = [gezeichnet, feld.getAttribute("aria-busy"), document.querySelector("#takt-titel").textContent];
+      document.querySelector("#takt-hoch").click();
+      const gespielt = Partitur._abspielNoten()[0].midi;
+      await warte(0);
+      return { namen, sofort, danach, blaettern, abspielen: [gezeichnet, feld.getAttribute("aria-busy"), gespielt] };
+    });
+    pruefen(JSON.stringify(z.namen) === JSON.stringify(["a''", "g''", "f''"]) && JSON.stringify(z.sofort) === JSON.stringify([0, "true", true]) && JSON.stringify(z.danach) === JSON.stringify([1, null, true]),
+            `Dreimal schnell „tiefer“: ${z.namen.join(", ")} sofort im Fenster, das Notenbild wird einmal gezeichnet ${JSON.stringify([z.sofort, z.danach])}`);
+    pruefen(JSON.stringify(z.blaettern) === JSON.stringify([2, null, "Takt 1"]) && z.abspielen[0] === 3 && z.abspielen[1] === null && z.abspielen[2] === 74,
+            `Blättern und Abspielen gleich danach: vorher gezeichnet ${JSON.stringify([z.blaettern, z.abspielen])}`);
   } catch (fehler) {
     ergebnis.push("ABBRUCH: " + fehler.message.split("\n")[0]);
   } finally {

@@ -257,13 +257,22 @@
     <div class="reihe artikulation" aria-label="Artikulation">
       <button type="button" data-artikulation="staccato" title="Staccato (Punkt)"><b aria-hidden="true">·</b><small>Stacc.</small></button><button type="button" data-artikulation="tenuto" title="Tenuto (Strich)"><b aria-hidden="true">–</b><small>Tenuto</small></button><button type="button" data-artikulation="accent" title="Akzent"><b aria-hidden="true">&gt;</b><small>Akzent</small></button><button type="button" data-artikulation="strong-accent" title="Marcato"><b aria-hidden="true">^</b><small>Marcato</small></button><button type="button" data-artikulation="staccatissimo" title="Staccatissimo (Keil)"><b aria-hidden="true">▾</b><small>Keil</small></button><button type="button" data-artikulation="fermata" title="Fermate"><b aria-hidden="true">𝄐</b><small>Fermate</small></button>
     </div>
+    <div class="reihe boegen" aria-label="Bögen und Vorschlag">
+      <button id="takt-halten" type="button" title="Haltebogen zur nächsten Note (gleiche Tonhöhe)"><svg viewBox="0 0 34 18" aria-hidden="true"><ellipse cx="6" cy="6" rx="4" ry="3"/><ellipse cx="28" cy="6" rx="4" ry="3"/><path d="M7 11.5Q17 19 27 11.5"/></svg><small>Haltebogen</small></button><button id="takt-binden" type="button" title="Bindebogen ab dieser Note; liegt schon einer darüber, wird er gelöscht"><svg viewBox="0 0 34 18" aria-hidden="true"><ellipse cx="6" cy="14" rx="4" ry="3"/><ellipse cx="28" cy="10" rx="4" ry="3"/><path d="M6 8.5Q15 -2 27 5"/></svg><small>Bindebogen</small></button><button id="takt-vorschlag" type="button" title="Vorschlag: kleine Note vor der nächsten, ohne eigene Dauer"><svg viewBox="0 0 34 18" aria-hidden="true"><ellipse cx="14" cy="14.5" rx="3.2" ry="2.4"/><path d="M17 14V2Q18 6 22 8M12.5 9.5L22.5 4"/></svg><small>Vorschlag</small></button>
+      <span id="takt-bogen" class="pausen versteckt">
+        <button id="takt-bogen-kuerzer" type="button" aria-label="Bindebogen eine Note kürzer">−</button>
+        <span id="takt-bogen-text" role="status"></span>
+        <button id="takt-bogen-laenger" type="button" aria-label="Bindebogen eine Note länger">+</button>
+      </span>
+    </div>
   </div>
   <div class="werkzeug">
     <div class="reihe ganzer-takt" aria-label="Ganzer Takt">
       <button id="takt-einfuegen" type="button" title="Leeren Takt hinter diesem einfügen">+ Takt danach</button>
       <button id="takt-entfernen" type="button" title="Diesen Takt löschen">Takt löschen</button>
       <button id="takt-texte" type="button" title="Textangaben, Studierzeichen, Lautstärke und Gabeln in diesem Takt">Text …</button>
-      <button id="takt-angaben" type="button" title="Taktart und Tonart ab diesem Takt ändern">Takt-/Tonart …</button>
+      <button id="takt-angaben" type="button" title="Taktart, Tonart und Schlüssel ab diesem Takt ändern">Takt-/Tonart …</button>
+      <button id="takt-striche" type="button" title="Wiederholung, Klammern, Doppelstrich; Takt teilen oder verbinden">Taktstriche, Wiederholung …</button>
       <span id="takt-pausen" class="pausen versteckt">
         <button id="takt-pausen-weniger" type="button" aria-label="Ein Pausentakt weniger">−</button>
         <span><output id="takt-pausen-zahl">1</output> <span id="takt-pausen-wort">Takte</span> Pause</span>
@@ -283,8 +292,35 @@
     <h2 id="angaben-titel">Takt-/Tonart</h2>
     <label class="feld"><span>Taktart</span><select name="taktart"></select></label>
     <label class="feld"><span>Tonart</span><select name="tonart"></select></label>
+    <label class="feld"><span>Schlüssel</span><select name="schluessel"></select></label>
     <p id="angaben-bis" class="klein"></p>
-    <p class="klein">Tonart: so viele ♭ oder ♯, wie auf dem Blatt am Zeilenanfang stehen. Die Noten bleiben, wo sie sind; Töne ohne eigenes Vorzeichen folgen der neuen Tonart.<span id="angaben-original"> Gemeint ist das eingescannte Blatt, nicht die umgeschriebene Stimme.</span></p>
+    <p class="klein">Die Noten bleiben auf ihren Linien; Töne ohne eigenes Vorzeichen folgen der neuen Tonart.<span id="angaben-original"> Gemeint ist das eingescannte Blatt, nicht die umgeschriebene Stimme.</span></p>
+    <div class="zeile">
+      <button class="knopf" value="nein">Abbrechen</button>
+      <button class="knopf haupt" value="ok">Übernehmen</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dialog-striche">
+  <form method="dialog">
+    <h2 id="striche-titel">Taktstriche</h2>
+    <label class="wahl"><input type="checkbox" name="anfang"> <span>Wiederholung ab hier ‖:</span></label>
+    <label class="feld"><span>Taktstrich am Ende</span><select name="ende">
+      <option value="einfach">einfach</option>
+      <option value="doppelt">Doppelstrich</option>
+      <option value="wiederholung">Wiederholung :‖</option>
+      <option value="schluss">Schlussstrich</option>
+    </select></label>
+    <label class="feld"><span>Klammer über dem Takt</span><select name="klammer"></select></label>
+    <p class="klein">Reicht die Klammer über mehrere Takte, in jedem davon einstellen.</p>
+    <fieldset class="spruenge">
+      <legend>Taktstrich fehlt oder ist zu viel?</legend>
+      <div class="chips">
+        <button id="striche-teilen" type="button">Takt teilen</button>
+        <button id="striche-verbinden" type="button">Mit nächstem Takt verbinden</button>
+      </div>
+    </fieldset>
     <div class="zeile">
       <button class="knopf" value="nein">Abbrechen</button>
       <button class="knopf haupt" value="ok">Übernehmen</button>

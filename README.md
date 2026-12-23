@@ -92,8 +92,11 @@ neumascan, aber auf dem eigenen Vereins-Server und ohne Kosten pro Seite):
    stimmt, sind **gelb** hinterlegt, automatisch korrigierte **blau**. Einen Takt antippen
    zeigt das **Original aus dem Foto** und darunter die gelesene Fassung. Jede Note lässt sich
    ändern (höher/tiefer, ♭ ♮ ♯, Notenwert, Punkt, Triole, Pause, einfügen, löschen, dazu
-   Staccato, Tenuto, Akzent, Marcato, Keil, Fermate und der Kreuz-Notenkopf für Stampfer); die
-   Taktprüfung meldet sofort, ob der Takt aufgeht. „✓ Stimmt so“ nimmt die Markierung weg.
+   Staccato, Tenuto, Akzent, Marcato, Keil, Fermate, Vorschlag und der Kreuz-Notenkopf für
+   Stampfer); die Taktprüfung meldet sofort, ob der Takt aufgeht. „✓ Stimmt so“ nimmt die
+   Markierung weg. **Haltebogen** und **Bindebogen** setzt oder löscht ein Tippen auf die Note, bei
+   der sie beginnen; mit − und + reicht der Bindebogen über weniger oder mehr Noten, auch über den
+   Taktstrich.
    Der Original-Ausschnitt zeigt den ganzen Takt mit beiden Taktstrichen. Fehlt ein Takt oder
    ist einer zu viel: **„+ Takt danach“** und **„Takt löschen“**; bei einer Mehrtaktpause lässt
    sich die Länge mit − und + ändern. **„Text …“** zeigt die Textangaben und Studierzeichen des
@@ -101,9 +104,12 @@ neumascan, aber auf dem eigenen Vereins-Server und ohne Kosten pro Seite):
    Zahl wird ein eingerahmtes Studierzeichen, „Tempo 96“ eine Metronomangabe). Auch **Lautstärken**
    (pp bis ff, sfz, „p–f“ für „beim ersten Mal leise, bei der Wiederholung laut“), Segno, Coda,
    „D.C. al Fine“ und Crescendo-/Decrescendo-Gabeln lassen sich dort setzen, ändern und löschen.
-   Hat die Erkennung **Taktart oder Tonart** falsch gelesen, stellt „Takt-/Tonart …“ sie ab diesem Takt
-   richtig: Das Notenbild bleibt, Töne ohne eigenes Vorzeichen folgen der neuen Tonart, Pausentakte und
-   Taktprüfung der neuen Taktart.
+   Hat die Erkennung **Taktart, Tonart oder Schlüssel** falsch gelesen, stellt „Takt-/Tonart …“ sie ab
+   diesem Takt richtig: Das Notenbild bleibt, Töne ohne eigenes Vorzeichen folgen der neuen Tonart,
+   Pausentakte und Taktprüfung der neuen Taktart. **„Taktstriche, Wiederholung …“** setzt oder löscht
+   Wiederholungszeichen, Doppel- und Schlussstrich und die Klammern 1., 2. …; einen Takt, bei dem ein
+   Taktstrich übersehen wurde, teilt es vor der gewählten Note, einen erfundenen Taktstrich nimmt „Mit
+   nächstem Takt verbinden“ wieder weg.
 3. **▶ Abspielen:** Das Stück erklingt in der klingenden Tonhöhe des Instruments, die gespielte
    Note wird rot markiert. Das **Tempo** kommt vom Blatt („♩ = 126“, „Allegro“, auch Wechsel
    mitten im Stück) und lässt sich beim Spielen verstellen; ein **Metronom** und ein

@@ -94,7 +94,7 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     // ---------- Fenster zeigt, was gilt ----------
     let d = await takt(2);
     pruefen(d.titel === "Takt-/Tonart ab Takt 2" && d.taktart === "wie davor: 4/4" && d.tonart === "wie davor: ohne ♭/♯"
-            && d.bis === "So weit reicht eine Änderung: Taktart bis Takt 9, Tonart bis Takt 3." && !d.original, `Fenster in Takt 2: ${JSON.stringify(d)}`);
+            && d.bis === "So weit reicht eine Änderung: Taktart bis Takt 9, Tonart bis Takt 3, Schlüssel bis zum Schluss." && !d.original, `Fenster in Takt 2: ${JSON.stringify(d)}`);
     let z = await setzen(null, null);
     pruefen(JSON.stringify(z) === JSON.stringify(anfang) && await s.evaluate(() => !Partitur._P.rueckgaengig.length && !Partitur._P.geaendert),
             "„Übernehmen“ ohne Änderung ändert nichts");
@@ -114,7 +114,7 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
 
     // ---------- Tonartwechsel entfernen: „wie davor“ ----------
     d = await takt(4);
-    pruefen(d.tonart === "1 ♯ (G-Dur, e-Moll)" && d.bis.endsWith("Taktart bis Takt 9, Tonart bis zum Schluss."), `Takt 4: ${d.tonart}; ${d.bis}`);
+    pruefen(d.tonart === "1 ♯ (G-Dur, e-Moll)" && d.bis.endsWith("Taktart bis Takt 9, Tonart und Schlüssel bis zum Schluss."), `Takt 4: ${d.tonart}; ${d.bis}`);
     z = await setzen(null, "");
     pruefen(z.toene[4] === "B4 B4 F5 G4" && z.zeichen[4] === "" && z.angaben[4] === "", `Tonartwechsel in Takt 4 entfernt: ${z.toene[4]}`);
 

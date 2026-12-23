@@ -77,7 +77,7 @@ const pruefen = (ok, text) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + 
     pruefen(/Faulenzer – wie Takt 1/.test(gruende), "Editor meldet: " + gruende.slice(0, 60));
     await s.click("#takt-noten .notenchip >> nth=0");
     await s.click("#takt-hoch");
-    await s.waitForTimeout(400);
+    await s.waitForSelector("#partitur-noten:not([aria-busy])");
     const nachher = await s.$$eval("#partitur-noten g.mRpt", (l) => l.length);
     const noten2 = await s.evaluate(() => {
       const takte = Array.from(document.querySelectorAll("#partitur-noten g.measure"));

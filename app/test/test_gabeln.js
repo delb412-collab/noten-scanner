@@ -55,7 +55,8 @@ const pruefen = (ok, meldung) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  "
       await s.click("#dialog-text button[value=nein]");
       await s.waitForTimeout(200);
     };
-    const gabeln = () => s.$$eval("#partitur-noten g.hairpin", (l) => l.length);
+    const imBild = async (sel) => { await s.waitForSelector("#partitur-noten:not([aria-busy])"); return s.$$eval(`#partitur-noten ${sel}`, (l) => l.length); };
+    const gabeln = () => imBild("g.hairpin");
     const laut = () => s.evaluate(() => Partitur._abspielNoten().map((x) => Math.round((x.lautstaerke || 0.22) * 100)));
     const viertel = (t) => `<note><pitch><step>${t}</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type><voice>1</voice></note>`;
     const vier = (t) => viertel(t).repeat(4);
@@ -105,7 +106,7 @@ const pruefen = (ok, meldung) => ergebnis.push((ok ? "OK    " : "FEHLER") + "  "
     await laden(stueck([dyn("f") + vier("C"), vier("D") + WDH, vier("E") + SCHLUSS]));
     const liste = () => s.$$eval("#text-liste li > span", (l) => l.map((x) => x.textContent));
     const gedrueckt = () => s.$$eval("#text-dynamik button[aria-pressed=true]", (l) => l.map((x) => x.textContent).join(","));
-    const zeichen = () => s.$$eval("#partitur-noten g.dynam", (l) => l.length);
+    const zeichen = () => imBild("g.dynam");
     const tippen = async (z) => {
       await s.click(`#text-dynamik button[data-dynamik="${z}"]`);
       await s.waitForTimeout(250);

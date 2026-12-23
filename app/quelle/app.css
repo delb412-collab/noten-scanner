@@ -172,12 +172,18 @@ dialog.blatt { position: fixed; inset: auto 0 0 0; margin: 0; width: 100%; max-w
 .werkzeug .reihe.werte, .werkzeug .reihe.artikulation { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .werkzeug .reihe.werte button, .werkzeug .reihe.artikulation button { min-width: 0; padding: 4px 1px; font-size: 14px; }
 .werkzeug .reihe.ganzer-takt { display: grid; grid-template-columns: 1fr 1fr; }
-.werkzeug .ganzer-takt .pausen { grid-column: 1 / -1; }
+.werkzeug .ganzer-takt .pausen, .werkzeug #takt-striche, .werkzeug .boegen .pausen { grid-column: 1 / -1; }
+.werkzeug .reihe.boegen { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.werkzeug .boegen > button { display: grid; justify-items: center; align-content: center; gap: 2px; line-height: 1.1; }
+.werkzeug .boegen svg { width: 34px; height: 18px; fill: currentColor; }
+.werkzeug .boegen path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.werkzeug .boegen small { font-size: 11.5px; }
 .werkzeug .artikulation button { display: grid; justify-items: center; align-content: center; line-height: 1.1; }
 .werkzeug .artikulation b { font-size: 18px; }
 .werkzeug .artikulation small { font-size: 10.5px; }
 @media (max-width: 360px) {
   .werkzeug .reihe.werte button { font-size: 13px; }
+  dialog form { gap: 10px; }
   dialog form > .zeile .knopf { flex: 1 1 auto; padding-inline: 8px; }        /* „Abbrechen“ und „Übernehmen“ in einer Reihe */
 }
 .takt-fuss { margin-top: 4px; gap: 8px; }
@@ -190,13 +196,14 @@ dialog.blatt { position: fixed; inset: auto 0 0 0; margin: 0; width: 100%; max-w
 .textliste .lautstaerke small { font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 .textliste .knopf { flex: none; min-height: 44px; padding: 6px 14px; }
 .textliste small { display: block; color: var(--grau); font-size: 13px; }
-.spruenge { margin-top: 14px; border: 0; border-top: 1px solid #e1e5ea; padding: 10px 0 0; }
+.spruenge { margin: 0; border: 0; border-top: 1px solid #e1e5ea; padding: 10px 0 0; }
 .spruenge legend { font-size: 14px; color: var(--grau); padding: 0 6px 0 0; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .chips button { min-height: 40px; padding: 4px 12px; border-radius: 20px; border: 1px solid #cdd5df; background: #fff;
   font: inherit; font-size: 15px; color: var(--blau); }
 .lautstaerken button { min-width: 48px; font: italic 700 18px Georgia, "Times New Roman", serif; }
 .chips button.an { background: var(--blau); border-color: var(--blau); color: #fff; }
+.chips button:disabled { color: #9aa3ae; border-color: #e1e5ea; }
 #partitur-ablauf { margin-top: 8px; overflow-wrap: anywhere; }
 .takt-fuss .knopf { padding-inline: 8px; font-size: 15px; white-space: nowrap; }
 

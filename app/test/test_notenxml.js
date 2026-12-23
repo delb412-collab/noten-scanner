@@ -432,6 +432,78 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
       const alsText = (t) => { const X = stueck(["@"]); N.textEinfuegen(X, 1, t, null); return X.querySelector("words, dynamics").tagName; };
       gleich([teile(1), ...["a tempo", "Trio f", "dolce", "p 3", "f"].map(alsText)], ["", "words", "words", "words", "words", "dynamics"], "gewöhnlicher Text bleibt Text");
       }
+      // ---------- Gabeln, Wiederholungstakte, Bögen und Schlüssel beim Umbauen von Takten ----------
+      {
+      const note = (ton, { typ = "quarter", d = 1, mehr = "", vor = "", tie = "" } = {}) => `<note>${vor}<pitch><step>${ton[0]}</step><octave>${ton[1]}</octave></pitch>${vor ? "" : `<duration>${d}</duration>`}${tie}<voice>1</voice><type>${typ}</type>${mehr ? `<notations>${mehr}</notations>` : ""}</note>`;
+      const keil = (art) => `<direction><direction-type><wedge type="${art}" number="1"/></direction-type></direction>`;
+      const wort = (w) => `<direction><direction-type><words>${w}</words></direction-type></direction>`;
+      const wdh = (art) => `<attributes><measure-style><measure-repeat type="${art}">1</measure-repeat></measure-style></attributes>`;
+      const stueck = (takte) => N.laden(`<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>T</part-name></score-part></part-list><part id="P1">${takte.map((t, i) =>
+        `<measure number="${i + 1}">${i ? "" : "<attributes><divisions>1</divisions><time><beats>2</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>"}${t}</measure>`).join("")}</part></score-partwise>`);
+      /* Takte als Text: Töne, < Beginn und ! Ende einer Gabel, "Text", % Beginn und %! Ende der Wiederholung, ( ) Bindebogen */
+      const lies = (d) => N.takte(d).map((m) => Array.from(m.children).map((k) => {
+        const w = k.querySelector("wedge"), r = k.querySelector("measure-repeat");
+        if (k.tagName === "attributes") return r ? (r.getAttribute("type") === "start" ? "%" : "%!") : "";
+        if (k.tagName === "direction") return w ? (w.getAttribute("type") === "stop" ? "!" : "<") : `"${k.textContent}"`;
+        if (k.tagName !== "note") return "";
+        const b = (art) => k.querySelector(`slur[type="${art}"]`);
+        return (b("stop") ? ")" : "") + (k.querySelector("grace") ? "*" : "") + (k.querySelector("rest") ? "–" : k.querySelector("step").textContent + k.querySelector("octave").textContent) + (b("start") ? "(" : "");
+      }).filter(Boolean).join(" ")).join(" | ");
+      const el = (d, nr, i) => N.noten(N.takt(d, nr))[i].el;
+      const G = () => stueck([note("C5") + keil("crescendo") + note("D5"), note("E5") + note("F5"), note("G5") + keil("stop") + note("A5")]);
+      const weg = (nr) => { const d = G(); N.taktLoeschen(d, nr); N.gabelnRichten(d); return lies(d); };
+      gleich([weg(1), weg(2), weg(3)], ["< E5 F5 | G5 ! A5", "C5 < D5 | G5 ! A5", "C5 < D5 | E5 F5 !"], "Takt mit einer halben Gabel gelöscht: Sie beginnt danach bzw. endet davor");
+      const leer = stueck([keil("crescendo") + note("C5") + keil("stop") + note("D5"), note("E5") + keil("stop")]);
+      el(leer, 1, 0).remove();
+      N.gabelnRichten(leer);
+      gleich(lies(leer), "D5 | E5", "Gabel ohne Note darüber und einzelnes Ende verschwinden");
+      const T = stueck([keil("crescendo") + note("C5") + keil("stop") + wort("solo") + note("D5"), note("E5") + note("F5")]);
+      const zwei = N.taktTeilen(T, 1, el(T, 1, 1)).nr;
+      const geteilt = lies(T);
+      N.taktVerbinden(T, 1);
+      gleich([zwei, geteilt, lies(T)], [2, '< C5 ! | "solo" D5 | E5 F5', '< C5 ! "solo" D5 | E5 F5'], "Takt teilen: Der Text geht mit seiner Note, das Gabelende bleibt; verbinden macht es rückgängig");
+      // Wiederholungstakte (%)
+      const F = () => stueck([note("C5") + note("D5"), wdh("start") + note("C5") + wort("cresc.") + note("D5"), wdh("stop") + note("E5") + note("F5"), note("G5") + note("A5")]);
+      const f1 = F();
+      N.taktLoeschen(f1, 3);
+      N.stufe(el(f1, 1, 0), 1, 0);
+      N.faulenzerAktualisieren(f1);
+      gleich(lies(f1), '% D5 "cresc." D5 | %! G5 A5'.replace("%", "D5 D5 | %"), "Takt hinter einem Wiederholungstakt gelöscht: Der nächste wird keiner, der Text im Wiederholungstakt bleibt an seiner Note");
+      const f2 = F();
+      N.einfuegenNach(el(f2, 1, 1));
+      N.faulenzerAktualisieren(f2);
+      const mehr = lies(f2);
+      N.loeschen(el(f2, 1, 2));
+      N.loeschen(el(f2, 1, 1));
+      N.faulenzerAktualisieren(f2);
+      gleich([mehr, lies(f2)], ['C5 D5 D5 | % C5 "cresc." D5 D5 | %! E5 F5 | G5 A5', 'C5 | % C5 "cresc." | %! E5 F5 | G5 A5'], "Wiederholungstakt folgt auch, wenn der Takt davor mehr oder weniger Noten bekommt");
+      // Bindebogen: über Vorschlag und Taktstrich, nie bis zu einer Pause; verschwindet, wenn nur eine Note bleibt
+      const B = stueck([note("C5") + note("D5"), note("B4", { typ: "eighth", vor: "<grace/>" }) + note("E5") + note("F5"), "<note><rest/><duration>2</duration><voice>1</voice><type>half</type></note>"]);
+      const stand = [];
+      N.bindebogenUmschalten(B, el(B, 1, 1));
+      stand.push(lies(B));
+      N.bindebogenLaenge(B, el(B, 1, 1), 1);
+      const b = N.boegenBei(B, el(B, 2, 1)).binden;
+      stand.push(lies(B), [b.noten, b.von, b.bis, b.kuerzer, b.laenger]);
+      N.taktLoeschen(B, 2);
+      N.boegenRichten(B);
+      stand.push(lies(B));
+      gleich(stand, ["C5 D5( | *B4 )E5 F5 | –", "C5 D5( | *B4 E5 )F5 | –", [3, 1, 2, true, false], "C5 D5 | –"], "Bindebogen über den Vorschlag im nächsten Takt, länger, Takt mit seinem Ende gelöscht");
+      // Schlüssel: gilt bis zum nächsten; „wie davor“ nimmt ihn wieder weg
+      const S = stueck([note("C5") + note("E5"), note("G5") + note("A5"), "<attributes><clef><sign>F</sign><line>4</line></clef></attributes>" + note("C3") + note("E3"), note("G3") + note("A3")]);
+      const vorher = lies(S), a = N.angabenBei(S, 2);
+      N.schluesselAendern(S, 2, "F4");
+      const nachher = lies(S), c = N.angabenBei(S, 3);
+      N.schluesselAendern(S, 2, null);
+      gleich([[a.gilt.schluessel, a.neuerSchluessel, a.schluesselBis], nachher, [c.vorher.schluessel, c.gilt.schluessel, c.schluesselBis], lies(S) === vorher, N.schluesselAendern(S, 2, null)],
+             [["G2", false, 2], "C5 E5 | B3 C4 | C3 E3 | G3 A3", ["F4", "F4", 4], true, false], "Schlüssel für einen Abschnitt: Noten behalten ihre Linien, danach unverändert; zurück ist alles wie vorher");
+      // Vorschlag: keine eigene Dauer, auch nach einem neuen Notenwert
+      const V = stueck([note("C5") + note("D5") + note("E5")]);
+      N.vorschlagUmschalten(V, el(V, 1, 0));
+      N.notenwertSetzen(el(V, 1, 0), "16th", 1, true);
+      gleich([lies(V), N.pruefen(V, 1).ok, !!el(V, 1, 0).querySelector("duration, dot, time-modification"), N.boegenBei(V, el(V, 1, 2)).vorschlagGeht], ["*C5 D5 E5", true, false, false],
+             "Vorschlag zählt im Takt nicht mit; die letzte Note kann keiner sein");
+      }
       return pr;
     }, XML);
     for (const [ok, text] of r) ergebnis.push((ok ? "OK    " : "FEHLER") + "  " + text);

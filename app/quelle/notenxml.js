@@ -23,11 +23,14 @@ const NotenXML = (() => {
   }
 
   function kinder(el, name) {
-    return Array.from(el.children).filter((k) => k.tagName === name);
+    const aus = [];
+    for (let k = el.firstElementChild; k; k = k.nextElementSibling) if (k.tagName === name) aus.push(k);
+    return aus;
   }
 
   function kind(el, name) {
-    return Array.from(el.children).find((k) => k.tagName === name) || null;
+    for (let k = el.firstElementChild; k; k = k.nextElementSibling) if (k.tagName === name) return k;
+    return null;
   }
 
   function text(el, name, standard = "") {
@@ -70,15 +73,16 @@ const NotenXML = (() => {
            "lyric", "play", "listen"],
     attributes: ["footnote", "level", "divisions", "key", "time", "staves", "part-symbol", "instruments", "clef", "staff-details",
                  "transpose", "for-part", "directive", "measure-style"],
+    barline: ["bar-style", "footnote", "level", "wavy-line", "segno", "coda", "fermata", "ending", "repeat"],
   };
 
-  /** Element in eine Note oder in <attributes> einsetzen, an den verlangten Platz (hinter gleichnamige). */
+  /** Element in eine Note, einen Taktstrich oder in <attributes> einsetzen, an den verlangten Platz (hinter gleichnamige). */
   function einordnen(ziel, el) {
     const folge = REIHENFOLGE[ziel.tagName], rang = folge.indexOf(el.tagName);
     ziel.insertBefore(el, Array.from(ziel.children).find((k) => folge.indexOf(k.tagName) > rang) || null);
   }
 
-  /** Alle Kindelemente einer Note oder von <attributes> in die verlangte Reihenfolge bringen. */
+  /** Alle Kindelemente einer Note, eines Taktstrichs oder von <attributes> in die verlangte Reihenfolge bringen. */
   function ordnen(el) {
     const folge = REIHENFOLGE[el.tagName], rang = (k) => folge.indexOf(k.tagName), da = Array.from(el.children);
     if (da.some((k, i) => i && rang(k) < rang(da[i - 1]))) da.sort((a, b) => rang(a) - rang(b)).forEach((k) => el.appendChild(k));
@@ -113,21 +117,40 @@ const NotenXML = (() => {
     }
   }
 
-  /** Taktart, Tonart und Schlüssel, die in Takt nr gelten. */
-  function zustandBei(doc, nr) {
-    const z = { beats: 4, beatType: 4, symbol: "", fifths: 0, schluessel: "G2" };
+  /** Taktart, Tonart und Schlüssel, die in Takt nr gelten (vorn: schon an seinem Anfang, ohne Wechsel mitten im Takt). */
+  function zustandBei(doc, nr, vorn = false) {
+    const z = { ...ANFANGS };
     for (const m of takte(doc)) {
-      for (const attr of kinder(m, "attributes")) {
-        const t = kind(attr, "time");
-        if (t) { z.beats = Number(text(t, "beats", "4")); z.beatType = Number(text(t, "beat-type", "4")); z.symbol = t.getAttribute("symbol") || ""; }
-        const k = kind(attr, "key");
-        if (k) z.fifths = Number(text(k, "fifths", "0"));
-        const c = kind(attr, "clef");
-        if (c) z.schluessel = text(c, "sign", "G") + text(c, "line", "2");
-      }
+      for (const attr of vorn && m.getAttribute("number") === String(nr) ? vordereAttribute(m) : kinder(m, "attributes")) angabenLesen(z, attr);
       if (m.getAttribute("number") === String(nr)) break;
     }
     return z;
+  }
+
+  const ANFANGS = { beats: 4, beatType: 4, symbol: "", fifths: 0, schluessel: "G2" };
+
+  function angabenLesen(z, attr) {
+    const t = kind(attr, "time");
+    if (t) { z.beats = Number(text(t, "beats", "4")); z.beatType = Number(text(t, "beat-type", "4")); z.symbol = t.getAttribute("symbol") || ""; }
+    const k = kind(attr, "key");
+    if (k) z.fifths = Number(text(k, "fifths", "0"));
+    const c = kind(attr, "clef");
+    if (c) z.schluessel = text(c, "sign", "G") + text(c, "line", "2");
+  }
+
+  /** Das ganze Stück in einem Durchgang, für viele Abfragen hintereinander: { alle: Takte, stelle: Nummer → Index, zustand: was
+   *  in jedem Takt gilt, wdh: Indizes der Wiederholungstakte (%) }. Nach einer Änderung neu holen. */
+  function ueberblick(doc) {
+    const alle = takte(doc), stelle = new Map(), zustand = [], wdh = new Set();
+    let z = ANFANGS;
+    alle.forEach((m, i) => {
+      if (!stelle.has(m.getAttribute("number"))) stelle.set(m.getAttribute("number"), i);
+      z = { ...z };
+      for (const attr of kinder(m, "attributes")) angabenLesen(z, attr);
+      zustand.push(z);
+    });
+    for (const l of faulenzerLaeufe(doc)) for (let i = l.start; i <= l.ende; i++) wdh.add(i);
+    return { alle, stelle, zustand, wdh };
   }
 
   function tonartAlter(fifths, schritt) {
@@ -176,14 +199,13 @@ const NotenXML = (() => {
   }
 
   /** Taktprüfung: Dauer je Stimme gegen die Taktart. */
-  function pruefen(doc, nr) {
-    const m = takt(doc, nr);
+  function pruefen(doc, nr, stueck = ueberblick(doc)) {
+    const { alle, wdh } = stueck, k = stueck.stelle.get(String(nr)), m = alle[k];
     if (!m) return { ok: true, text: "" };
-    const z = zustandBei(doc, nr);
+    const z = stueck.zustand[k];
     const soll = Math.round(TEILE * 4 * z.beats / z.beatType);
     if (m.querySelector("multiple-rest")) return { ok: true, soll, text: "Mehrtaktpause" };
-    const wie = faulenzer(doc, nr);
-    if (wie !== null) return { ok: true, soll, text: `Faulenzer – wie Takt ${wie}` };
+    if (wdh.has(k)) return { ok: true, soll, text: `Faulenzer – wie Takt ${alle[k - 1].getAttribute("number")}` };
     const stimmen = {};
     let nurGanzpause = true;
     for (const n of noten(m)) {
@@ -193,7 +215,6 @@ const NotenXML = (() => {
     }
     if (nurGanzpause) return { ok: true, soll, text: "Ganztaktpause" };
     // Kürzer erlaubt: Auftakt (implicit), erster/letzter Takt, neue Taktart, an Wiederholung/Doppelstrich
-    const alle = takte(doc), k = alle.indexOf(m);
     const strich = (t) => t && Array.from(t.querySelectorAll("barline")).some((b) =>
       b.querySelector("repeat") || ["light-light", "light-heavy", "heavy-light"].includes(text(b, "bar-style")));
     const grenze = m.getAttribute("implicit") === "yes" || k === 0 || k === alle.length - 1 ||
@@ -231,10 +252,11 @@ const NotenXML = (() => {
   }
 
   function notenwertSetzen(note, typ, punkte, triole) {
-    const doc = note.ownerDocument;
+    const doc = note.ownerDocument, vorschlag = !!kind(note, "grace");
     let t = kind(note, "type");
     if (!t) { t = doc.createElement("type"); einordnen(note, t); }
     t.textContent = typ;
+    if (vorschlag) punkte = triole = 0;                  // ein Vorschlag hat keine eigene Dauer
     for (const d of kinder(note, "dot")) d.remove();
     for (let i = 0; i < punkte; i++) einordnen(note, doc.createElement("dot"));
     const tm = kind(note, "time-modification");
@@ -247,7 +269,7 @@ const NotenXML = (() => {
     }
     const r = kind(note, "rest");
     if (r) r.removeAttribute("measure");
-    setzeText(note, "duration", dauerVon(typ, punkte, triole), ["tie", "voice", "type"]);
+    if (!vorschlag) setzeText(note, "duration", dauerVon(typ, punkte, triole), ["tie", "voice", "type"]);
     // Akkordpartner bekommen denselben Wert
     let naechste = note.nextElementSibling;
     while (naechste && naechste.tagName === "note" && kind(naechste, "chord")) {
@@ -346,7 +368,7 @@ const NotenXML = (() => {
   function vorzeichen(note, alter) {
     const n = info(note);
     if (n.pause) return;
-    tonhoeheSetzen(note, n.schritt, n.oktave, alter);
+    for (const el of haltekette(note)) tonhoeheSetzen(el, n.schritt, n.oktave, alter);      // übergebundene Noten klingen gleich
   }
 
   function pauseUmschalten(note, vorlage) {
@@ -361,8 +383,12 @@ const NotenXML = (() => {
         notenwertSetzen(note, passend[0], passend[1], false);
       }
     } else {
+      const partner = [note];                          // samt Akkordtönen: Eine Pause trägt keine Bögen
+      while (partner[partner.length - 1].nextElementSibling && kind(partner[partner.length - 1].nextElementSibling, "chord")) partner.push(partner[partner.length - 1].nextElementSibling);
+      boegenVor(doc, new Set(partner));
       const p = kind(note, "pitch");
       note.replaceChild(doc.createElement("rest"), p);
+      if (kind(note, "grace")) { kind(note, "grace").remove(); notenwertSetzen(note, text(note, "type", "eighth"), 0, false); }
       const acc = kind(note, "accidental");
       if (acc) acc.remove();
       for (const a of artikulationen(note)) if (a !== "fermata") artikulationEntfernen(note, a);
@@ -377,6 +403,7 @@ const NotenXML = (() => {
   }
 
   function loeschen(note) {
+    boegenVor(note.ownerDocument, new Set([note]));
     const naechste = note.nextElementSibling;
     if (!kind(note, "chord") && naechste && naechste.tagName === "note" && kind(naechste, "chord")) {
       kind(naechste, "chord").remove();       // nächster Akkordton wird Hauptnote
@@ -389,7 +416,7 @@ const NotenXML = (() => {
     const c = kind(kopie, "chord");
     if (c) c.remove();
     for (const b of kinder(kopie, "beam")) b.remove();
-    for (const n of Array.from(kopie.querySelectorAll("tied, slur, tuplet"))) n.remove();
+    for (const n of Array.from(kopie.querySelectorAll("tie, tied, slur, tuplet"))) n.remove();
     // hinter den Akkord der Vorlage setzen
     let ziel = note;
     while (ziel.nextElementSibling && ziel.nextElementSibling.tagName === "note" && kind(ziel.nextElementSibling, "chord")) {
@@ -452,8 +479,7 @@ const NotenXML = (() => {
   /** Angabe (Taktart, Tonart, Schlüssel …) an ihren Platz am Taktanfang setzen: in <attributes> vor der ersten Note,
    *  hinter Zeilenumbruch und linkem Taktstrich. */
   function attributEinsetzen(m, el) {
-    const note = kind(m, "note");
-    let ziel = kinder(m, "attributes").filter((a) => !note || a.compareDocumentPosition(note) & 4).pop();        // 4 = note folgt auf a
+    let ziel = vordereAttribute(m).pop();
     if (!ziel) {
       ziel = m.ownerDocument.createElement("attributes");
       m.insertBefore(ziel, Array.from(m.children).find((k) => !["print", "barline"].includes(k.tagName) ||
@@ -466,26 +492,35 @@ const NotenXML = (() => {
     return kinder(m, "attributes").some((a) => kind(a, name));
   }
 
+  /** <attributes> am Taktanfang, vor der ersten Note. */
+  function vordereAttribute(m) {
+    const note = kind(m, "note");
+    return kinder(m, "attributes").filter((a) => !note || a.compareDocumentPosition(note) & 4);        // 4 = note folgt auf a
+  }
+
   function strich(m, ort) {
     return kinder(m, "barline").find((b) => (b.getAttribute("location") || "right") === ort) || null;
   }
 
+  /** Taktstrich eines Takts; fehlt er, wird er angelegt. */
+  function strichAnlegen(m, ort) {
+    let b = strich(m, ort);
+    if (!b) {
+      b = m.ownerDocument.createElement("barline");
+      b.setAttribute("location", ort);
+      if (ort === "left") m.insertBefore(b, m.firstChild); else m.appendChild(b);
+    }
+    return b;
+  }
+
   /** Inhalt eines Taktstrichs in den gleichartigen Taktstrich von ziel übernehmen. */
   function strichUebernehmen(b, ziel, ort) {
-    let z = strich(ziel, ort);
-    if (!z) {
-      z = ziel.ownerDocument.createElement("barline");
-      z.setAttribute("location", ort);
-      if (ort === "left") ziel.insertBefore(z, ziel.firstChild); else ziel.appendChild(z);
-    }
+    const z = strichAnlegen(ziel, ort);
     for (const k of Array.from(b.children)) {
-      if (k.tagName === "bar-style") { for (const alt of kinder(z, "bar-style")) alt.remove(); z.insertBefore(k, z.firstChild); }
-      else if (k.tagName === "repeat" && kinder(z, "repeat").some((r) => r.getAttribute("direction") === k.getAttribute("direction"))) k.remove();
-      else z.appendChild(k);
+      if (k.tagName === "bar-style") for (const alt of kinder(z, "bar-style")) alt.remove();
+      if (k.tagName === "repeat" && kinder(z, "repeat").some((r) => r.getAttribute("direction") === k.getAttribute("direction"))) k.remove();
+      else einordnen(z, k);
     }
-    // MusicXML-Reihenfolge: Strichart, Volte, Wiederholung
-    const rang = { "bar-style": 0, ending: 1, repeat: 2 };
-    for (const k of Array.from(z.children).sort((a, c) => (rang[a.tagName] ?? 3) - (rang[c.tagName] ?? 3))) z.appendChild(k);
     b.remove();
   }
 
@@ -547,11 +582,16 @@ const NotenXML = (() => {
             const el = kind(attr, name);
             if (el && !hatAttribut(danach, name)) attributEinsetzen(danach, el);
           }
+          // hier endete eine Taktwiederholung (%): Die Marke rückt weiter, sonst wiederholten sich alle folgenden Takte
+          const ende = attr.querySelector('measure-style > measure-repeat[type="stop"]');
+          if (ende && !danach.querySelector("attributes > measure-style > measure-repeat")) attributEinsetzen(danach, ende.parentNode);
         }
       }
       if (erster.getAttribute("implicit") === "yes") danach.removeAttribute("implicit");
     }
     if (davor && r && r.children.length) strichUebernehmen(r, davor, "right");
+    boegenVor(doc, new Set(alle.slice(block.start, block.ende + 1).flatMap((m) => kinder(m, "note"))));
+    gabelnVor(doc, new Set(alle.slice(block.start, block.ende + 1)));
     for (const m of alle.slice(block.start, block.ende + 1)) m.remove();
     const karte = nummerieren(doc, alt);
     const bleibt = danach || davor;
@@ -580,6 +620,7 @@ const NotenXML = (() => {
         letzter = neu;
       }
     } else {
+      gabelnVor(doc, new Set(alle.slice(block.start + anzahl, block.ende + 1)));
       for (let k = jetzt; k > anzahl; k--) {
         const weg = letzter;
         letzter = takte(doc)[block.start + k - 2];
@@ -647,14 +688,15 @@ const NotenXML = (() => {
       while (k + 1 < alle.length && !hatAttribut(alle[k + 1], name)) k += 1;
       return nummer(k);
     };
+    const neu = (name) => vordereAttribute(alle[block.start]).some((a) => kind(a, name));
     return { index: block.start, takt: nummer(block.start), letzter: nummer(alle.length - 1),
-             gilt: zustandBei(doc, nummer(block.start)), vorher: block.start ? zustandBei(doc, nummer(block.start - 1)) : null,
-             neueTaktart: hatAttribut(alle[block.start], "time"), neueTonart: hatAttribut(alle[block.start], "key"),
-             taktartBis: bis("time"), tonartBis: bis("key") };
+             gilt: zustandBei(doc, nummer(block.start), true), vorher: block.start ? zustandBei(doc, nummer(block.start - 1)) : null,
+             neueTaktart: neu("time"), neueTonart: neu("key"), neuerSchluessel: neu("clef"),
+             taktartBis: bis("time"), tonartBis: bis("key"), schluesselBis: bis("clef") };
   }
 
   function attributEntfernen(m, name) {
-    for (const a of kinder(m, "attributes")) {
+    for (const a of vordereAttribute(m)) {
       for (const el of kinder(a, name)) el.remove();
       if (!a.children.length) a.remove();
     }
@@ -725,6 +767,469 @@ const NotenXML = (() => {
     faulenzerAktualisieren(doc);
     vorzeichenSetzen(doc);
     return true;
+  }
+
+  const SCHLUESSEL = { G2: "Violinschlüssel", F4: "Bassschlüssel", C4: "Tenorschlüssel", C3: "Altschlüssel" };
+
+  /** Ton auf der untersten Notenlinie als Zahl (7 × Oktave + Stufe): Violinschlüssel e' = 30, Bassschlüssel G = 18. */
+  function untersteLinie(schluessel) {
+    return ({ G: 32, F: 24, C: 28 }[schluessel[0]] ?? 32) - 2 * (Number(schluessel[1] || 2) - 1);
+  }
+
+  /** Schlüssel ab Takt nr: neu = "G2", "F4" … oder null (wie davor); gilt bis zum nächsten Schlüssel. Die Noten bleiben auf
+   *  ihren Linien und heißen danach anders; Töne ohne eigenes Vorzeichen folgen der Tonart. false: Es war nichts zu ändern. */
+  function schluesselAendern(doc, nr, neu) {
+    const a = angabenBei(doc, nr);
+    if (!a) return false;
+    if (neu !== null && a.vorher && neu === a.vorher.schluessel) neu = null;
+    if (neu === null ? !a.vorher || !a.neuerSchluessel : a.neuerSchluessel && neu === a.gilt.schluessel) return false;
+    const alle = takte(doc), schritte = untersteLinie(neu === null ? a.vorher.schluessel : neu) - untersteLinie(a.gilt.schluessel);
+    let fifths = a.gilt.fifths, fertig = false;
+    for (let k = a.index; k < alle.length && !fertig; k++) {
+      const gesetzt = new Set();
+      let vorn = k === a.index;
+      for (const el of alle[k].children) {
+        if (el.tagName === "attributes") {
+          if (kind(el, "clef") && !vorn) { fertig = true; break; }
+          if (kind(el, "key")) fifths = Number(text(kind(el, "key"), "fifths", "0"));
+        }
+        const p = el.tagName === "note" ? kind(el, "pitch") : null;
+        if (el.tagName === "note") vorn = false;
+        if (!p) continue;
+        const schritt = text(p, "step"), name = `${text(el, "staff", "1")}|${schritt}|${text(p, "octave")}`;
+        let alter = Number(text(p, "alter", "0"));
+        const ton = STUFEN.indexOf(schritt) + 7 * Number(text(p, "octave")) + schritte;
+        const stufe_ = STUFEN[((ton % 7) + 7) % 7];
+        if (alter !== tonartAlter(fifths, schritt)) gesetzt.add(name);
+        else if (!gesetzt.has(name)) alter = tonartAlter(fifths, stufe_);
+        setzeText(p, "step", stufe_);
+        setzeText(p, "octave", Math.floor(ton / 7));
+        if (alter) setzeText(p, "alter", alter, ["octave"]); else if (kind(p, "alter")) kind(p, "alter").remove();
+      }
+    }
+    attributEntfernen(alle[a.index], "clef");
+    if (neu !== null) {
+      const c = doc.createElement("clef");
+      setzeText(c, "sign", neu[0]);
+      setzeText(c, "line", neu[1]);
+      attributEinsetzen(alle[a.index], c);
+    }
+    faulenzerAktualisieren(doc);
+    boegenRichten(doc);
+    vorzeichenSetzen(doc);
+    return true;
+  }
+
+  /* ---------- Bögen und Vorschläge ---------- */
+
+  /** Töne je Stimme nacheinander: { stimmen: [[{ toene: [Note, Akkordtöne …], pause, vorschlag, takt }, …], …], stelle: Note ->
+   *  { folge, i } }. Faulenzer-Takte zählen als Pause: Dorthin reicht kein Bogen. */
+  function tonfolgen(doc) {
+    const stimmen = new Map(), stelle = new Map(), laeufe = faulenzerLaeufe(doc);
+    takte(doc).forEach((m, k) => {
+      const wdh = laeufe.some((l) => k >= l.start && k <= l.ende);
+      for (const el of kinder(m, "note")) {
+        const name = `${text(el, "staff", "1")}|${text(el, "voice", "1")}`;
+        if (!stimmen.has(name)) stimmen.set(name, []);
+        const folge = stimmen.get(name), letzter = folge[folge.length - 1];
+        if (kind(el, "chord") && letzter && letzter.takt === k) letzter.toene.push(el);
+        else folge.push({ toene: [el], pause: wdh || !!kind(el, "rest"), vorschlag: !!kind(el, "grace"), takt: k });
+        stelle.set(el, { folge, i: folge.length - 1 });
+      }
+    });
+    return { stimmen: Array.from(stimmen.values()), stelle };
+  }
+
+  function tonlage(el) {
+    const p = kind(el, "pitch");
+    return p ? text(p, "step") + text(p, "octave") : "";
+  }
+
+  /** Stelle des nächsten Tons nach i, ohne Vorschläge; −1, wenn eine Pause oder das Ende der Stimme kommt. */
+  function naechsterTon(folge, i) {
+    let j = i + 1;
+    while (folge[j] && folge[j].vorschlag) j++;
+    return folge[j] && !folge[j].pause && folge[j].takt - folge[i].takt <= 1 ? j : -1;
+  }
+
+  function notationen(el) {
+    let nt = kind(el, "notations");
+    if (!nt) { nt = el.ownerDocument.createElement("notations"); einordnen(el, nt); }
+    return nt;
+  }
+
+  function hatMarke(el, name, art) {
+    return kinder(el, "notations").some((nt) => kinder(nt, name).some((b) => b.getAttribute("type") === art));
+  }
+
+  /** Ende eines Halte- oder Bindebogens an eine Note schreiben oder entfernen (name = "tied" oder "slur", art = "start"
+   *  oder "stop"). Trägt eine Note beides, steht „stop“ vor „start“. */
+  function marke(el, name, art, an) {
+    const stellen = kinder(el, "notations").map((nt) => [nt, name]);
+    if (name === "tied") stellen.push([el, "tie"]);                          // <tied> wird gezeichnet, <tie> klingt
+    for (const [eltern, tag] of stellen) for (const b of kinder(eltern, tag)) if (b.getAttribute("type") === art) b.remove();
+    if (!an) return;
+    for (const [eltern, tag] of name === "tied" ? [[notationen(el), name], [el, "tie"]] : [[notationen(el), name]]) {
+      const b = el.ownerDocument.createElement(tag), anfang = kind(eltern, tag);
+      b.setAttribute("type", art);
+      if (tag === "slur") b.setAttribute("number", "1");
+      if (art === "stop" && anfang) eltern.insertBefore(b, anfang);
+      else if (eltern === el) einordnen(el, b);
+      else eltern.appendChild(b);
+    }
+  }
+
+  /** Bindebögen einer Stimme als Stellen in ihrer Folge: [{ von, bis }]. */
+  function bindeboegen(folge) {
+    const aus = [], offen = new Map();
+    folge.forEach((e, i) => {
+      const alle = e.toene.flatMap((el) => (kind(el, "notations") ? kinder(el, "notations").flatMap((nt) => kinder(nt, "slur")) : []));
+      for (const b of alle) {
+        const nr = b.getAttribute("number") || "1";
+        if (b.getAttribute("type") === "stop" && offen.has(nr)) { aus.push({ von: offen.get(nr), bis: i }); offen.delete(nr); }
+      }
+      for (const b of alle) if (b.getAttribute("type") === "start") offen.set(b.getAttribute("number") || "1", i);
+    });
+    return aus;
+  }
+
+  function bogenWeg(folge, b) {
+    for (const el of folge[b.von].toene) marke(el, "slur", "start", false);
+    for (const el of folge[b.bis].toene) marke(el, "slur", "stop", false);
+  }
+
+  function bogenHin(folge, von, bis) {
+    marke(folge[von].toene[0], "slur", "start", true);
+    marke(folge[bis].toene[0], "slur", "stop", true);
+  }
+
+  /** Bindebogen, der bei Stelle i beginnt; sonst einer, der darüber liegt oder dort endet. */
+  function bogenUeber(folge, i) {
+    const alle = bindeboegen(folge);
+    return alle.find((b) => b.von === i) || alle.find((b) => b.von < i && i <= b.bis) || null;
+  }
+
+  function alterVon(el) {
+    return Number(text(kind(el, "pitch"), "alter", "0"));
+  }
+
+  /** Ein Bogen über genau zwei Noten (oder Akkorde) gleicher Höhe ist ein Haltebogen – außer die zweite wird neu angestoßen
+   *  (Punkt, Strich, Akzent). Hinter dem Taktstrich braucht sie dafür kein eigenes Vorzeichen: cis ⌒ c klingt dort als cis
+   *  weiter; steht ein neues Vorzeichen davor, sind es zwei Töne. */
+  function istHaltebogen(folge, von, bis) {
+    const a = folge[von], b = folge[bis];
+    if (bis !== von + 1 || a.vorschlag || a.toene.length !== b.toene.length) return false;
+    if (b.toene.some((el) => artikulationen(el).some((x) => x !== "fermata"))) return false;
+    return a.toene.every((x) => {
+      const y = b.toene.find((q) => tonlage(q) === tonlage(x));
+      if (!y || alterVon(x) === alterVon(y)) return !!y;
+      const m = y.parentNode;
+      return a.takt !== b.takt && alterVon(y) === tonartAlter(zustandBei(m.ownerDocument, m.getAttribute("number")).fifths, text(kind(y, "pitch"), "step"));
+    });
+  }
+
+  /** Kürzester Bindebogen ab Stelle von: bis zur nächsten Note, bei gleicher Höhe bis zur übernächsten; −1: geht nicht. */
+  function kleinsterBogen(folge, von) {
+    const bis = naechsterTon(folge, von);
+    return bis >= 0 && istHaltebogen(folge, von, bis) ? naechsterTon(folge, bis) : bis;
+  }
+
+  /** Ende des Bogens b, wenn er um einen Ton kürzer wird (nie auf einer Pause oder einem Vorschlag); −1: kürzer geht nicht. */
+  function kuerzeresEnde(folge, b) {
+    let j = b.bis - 1;
+    while (j > b.von && (folge[j].vorschlag || folge[j].pause)) j -= 1;
+    return j > b.von && !istHaltebogen(folge, b.von, j) ? j : -1;
+  }
+
+  /** Ton der nächsten Note, an den sich el binden lässt (gleiche Stufe und Oktave), oder null. */
+  function haltepartner(folge, i, el) {
+    const j = naechsterTon(folge, i);
+    return j === i + 1 && !folge[i].vorschlag && tonlage(el) ? folge[j].toene.find((x) => tonlage(x) === tonlage(el)) || null : null;
+  }
+
+  /** Alle Noten, die über Haltebögen mit dieser verbunden sind (sie selbst eingeschlossen). */
+  function haltekette(el) {
+    const { stelle } = tonfolgen(el.ownerDocument), s = stelle.get(el), aus = [el];
+    if (!s) return aus;
+    for (let i = s.i, x = el; hatMarke(x, "tied", "start"); i++) {
+      x = haltepartner(s.folge, i, x);
+      if (!x) break;
+      aus.push(x);
+    }
+    for (let i = s.i, x = el; i > 0 && hatMarke(x, "tied", "stop"); i--) {
+      const davor = s.folge[i - 1].toene.find((y) => hatMarke(y, "tied", "start") && haltepartner(s.folge, i - 1, y) === x);
+      if (!davor) break;
+      aus.unshift(x = davor);
+    }
+    return aus;
+  }
+
+  /** Bevor Noten verschwinden (gelöscht, zur Pause gemacht): Bindebögen auf die übrigen Noten verkürzen, Haltebögen lösen. */
+  function boegenVor(doc, weg) {
+    const { stimmen, stelle } = tonfolgen(doc);
+    const bleibt = (e) => e.toene.some((el) => !weg.has(el));
+    for (const folge of stimmen) {
+      for (const b of bindeboegen(folge)) {
+        const rest = [];
+        for (let i = b.von; i <= b.bis; i++) if (bleibt(folge[i]) && !folge[i].pause) rest.push(i);
+        const beruehrt = [b.von, b.bis].some((i) => folge[i].toene.some((el) => weg.has(el)));
+        if (!beruehrt) continue;
+        bogenWeg(folge, b);
+        if (rest.length > 1) {
+          for (const [i, art] of [[rest[0], "start"], [rest[rest.length - 1], "stop"]]) marke(folge[i].toene.find((el) => !weg.has(el)), "slur", art, true);
+        }
+      }
+    }
+    for (const el of weg) {
+      const s = stelle.get(el);
+      if (!s) continue;
+      const danach = haltepartner(s.folge, s.i, el), davor = s.i > 0 && s.folge[s.i - 1].toene.find((x) => haltepartner(s.folge, s.i - 1, x) === el);
+      if (danach && hatMarke(el, "tied", "start")) marke(danach, "tied", "stop", false);
+      if (davor && hatMarke(el, "tied", "stop")) marke(davor, "tied", "start", false);
+      for (const art of ["start", "stop"]) for (const name of ["tied", "slur"]) marke(el, name, art, false);
+    }
+  }
+
+  /** Nach einer Änderung: Haltebögen verbinden nur gleiche Töne, die aufeinander folgen. Passt die Höhe nicht mehr, ist der
+   *  gedruckte Bogen ein Bindebogen; umgekehrt wird ein Bindebogen zwischen zwei gleichen Tönen zum Haltebogen (homr
+   *  unterscheidet beide nur nach der gelesenen Höhe). Übergebundene Töne klingen wie der erste, lose Enden fallen weg. */
+  function boegenRichten(doc) {
+    const ohne = (el) => !kind(el, "notations") && !kind(el, "tie");            // die meisten Noten: schnell weiter
+    for (const folge of tonfolgen(doc).stimmen) {
+      for (const b of bindeboegen(folge)) {
+        if (!istHaltebogen(folge, b.von, b.bis)) continue;
+        bogenWeg(folge, b);
+        for (const el of folge[b.von].toene) marke(el, "tied", "start", true);
+        for (const el of folge[b.bis].toene) marke(el, "tied", "stop", true);
+      }
+      const gueltig = new Set();
+      folge.forEach((e, i) => {
+        for (const el of e.toene) {
+          if (ohne(el) || (!hatMarke(el, "tied", "start") && !kinder(el, "tie").some((t) => t.getAttribute("type") === "start"))) continue;
+          const partner = e.pause ? null : haltepartner(folge, i, el);
+          if (partner) {
+            marke(partner, "tied", "stop", true);
+            gueltig.add(partner);
+            const a = alterVon(el), p = kind(partner, "pitch");
+            if (a) setzeText(p, "alter", a, ["octave"]); else if (kind(p, "alter")) kind(p, "alter").remove();
+            continue;
+          }
+          marke(el, "tied", "start", false);
+          const j = e.pause ? -1 : naechsterTon(folge, i);
+          if (j >= 0 && !bindeboegen(folge).some((b) => b.von <= i && b.bis >= j)) bogenHin(folge, i, j);
+        }
+      });
+      const boegen = bindeboegen(folge), von = new Set(boegen.map((b) => b.von)), bis = new Set(boegen.map((b) => b.bis));
+      folge.forEach((e, i) => {                            // lose Enden
+        for (const el of e.toene) {
+          if (ohne(el)) continue;
+          if (!gueltig.has(el)) marke(el, "tied", "stop", false);
+          if (!von.has(i)) marke(el, "slur", "start", false);
+          if (!bis.has(i)) marke(el, "slur", "stop", false);
+        }
+      });
+    }
+  }
+
+  /** Bögen und Vorschlag an einer Note: { halten: Haltebogen zur nächsten Note, haltenGeht, binden: { noten, bis: Taktnummer,
+   *  kuerzer, laenger } oder null, bindenGeht, vorschlagGeht }. */
+  function boegenBei(doc, el) {
+    const s = tonfolgen(doc).stelle.get(el);
+    if (!s || s.folge[s.i].pause) return { halten: false, haltenGeht: false, binden: null, bindenGeht: false, vorschlagGeht: false };
+    const { folge, i } = s, b = bogenUeber(folge, i), halten = hatMarke(el, "tied", "start");
+    const danach = b ? naechsterTon(folge, b.bis) : -1;
+    return {
+      halten, haltenGeht: halten || !!haltepartner(folge, i, el),
+      binden: b && { noten: folge.slice(b.von, b.bis + 1).filter((e) => !e.pause && !e.vorschlag).length, von: Number(takte(doc)[folge[b.von].takt].getAttribute("number")),
+                     bis: Number(takte(doc)[folge[b.bis].takt].getAttribute("number")), kuerzer: kuerzeresEnde(folge, b) >= 0,
+                     laenger: danach >= 0 && !bindeboegen(folge).some((x) => x.von > b.von && x.von < danach) },
+      bindenGeht: !!b || kleinsterBogen(folge, i) >= 0,
+      vorschlagGeht: folge[i].vorschlag || (!!folge[i + 1] && folge[i + 1].takt === folge[i].takt && !folge[i + 1].pause),
+    };
+  }
+
+  /** Haltebogen zur nächsten Note setzen oder entfernen. */
+  function haltebogenUmschalten(doc, el) {
+    const { folge, i } = tonfolgen(doc).stelle.get(el), partner = haltepartner(folge, i, el), an = !hatMarke(el, "tied", "start");
+    if (!partner) return;
+    marke(el, "tied", "start", an);
+    marke(partner, "tied", "stop", an);
+  }
+
+  /** Bindebogen ab der Note setzen; liegt schon einer über ihr, entfernen. */
+  function bindebogenUmschalten(doc, el) {
+    const { folge, i } = tonfolgen(doc).stelle.get(el), b = bogenUeber(folge, i);
+    if (b) { bogenWeg(folge, b); return; }
+    const bis = kleinsterBogen(folge, i);
+    if (bis >= 0) bogenHin(folge, i, bis);
+  }
+
+  /** Bindebogen über der Note um einen Ton verlängern (+1) oder verkürzen (−1). */
+  function bindebogenLaenge(doc, el, schritt) {
+    const { folge, i } = tonfolgen(doc).stelle.get(el), b = bogenUeber(folge, i);
+    const bis = !b ? -1 : schritt > 0 ? naechsterTon(folge, b.bis) : kuerzeresEnde(folge, b);
+    if (bis < 0) return;
+    bogenWeg(folge, b);
+    bogenHin(folge, b.von, bis);
+  }
+
+  /** Note (samt Akkordtönen) zum Vorschlag machen – klein, ohne eigene Dauer, vor der nächsten Note – oder zurück. */
+  function vorschlagUmschalten(doc, el) {
+    const { folge, i } = tonfolgen(doc).stelle.get(el), toene = folge[i].toene;
+    if (folge[i].vorschlag) {
+      for (const x of toene) kind(x, "grace").remove();
+      notenwertSetzen(toene[0], text(toene[0], "type", "eighth"), 0, false);
+      return;
+    }
+    for (const x of toene) {
+      const danach = haltepartner(folge, i, x), davor = i > 0 && folge[i - 1].toene.find((y) => haltepartner(folge, i - 1, y) === x);
+      if (danach && hatMarke(x, "tied", "start")) marke(danach, "tied", "stop", false);
+      if (davor && hatMarke(x, "tied", "stop")) marke(davor, "tied", "start", false);
+      for (const art of ["start", "stop"]) marke(x, "tied", art, false);
+      for (const k of ["duration", "dot", "time-modification"]) for (const y of kinder(x, k)) y.remove();
+      if (["whole", "half", "quarter"].includes(text(x, "type", "quarter"))) { if (kind(x, "type")) kind(x, "type").textContent = "eighth"; }
+      const grace = doc.createElement("grace");
+      grace.setAttribute("slash", "yes");
+      einordnen(x, grace);
+    }
+  }
+
+  /* ---------- Taktstriche, Wiederholungen, Klammern ---------- */
+
+  const hatWiederholung = (b, richtung) => !!b && kinder(b, "repeat").some((r) => r.getAttribute("direction") === richtung);
+
+  /** Klammer (Volta) über jedem Takt der Datei: "1", "2", "1, 2" … oder "". */
+  function klammern(doc) {
+    let offen = "";
+    return takte(doc).map((m) => {
+      const l = strich(m, "left"), r = strich(m, "right");
+      const anfang = l && kinder(l, "ending").find((e) => e.getAttribute("type") === "start");
+      if (anfang) offen = (anfang.getAttribute("number") || "").split(/[^0-9]+/).filter(Boolean).join(", ");
+      const hier = offen;
+      if (r && kinder(r, "ending").some((e) => e.getAttribute("type") !== "start")) offen = "";
+      return hier;
+    });
+  }
+
+  /** Takt nr (Mehrtaktpause: der ganze Block): { anfang: Wiederholung beginnt, ende: "einfach" | "doppelt" | "schluss" |
+   *  "wiederholung", klammer: "" | "1" | "2" … }. */
+  function stricheBei(doc, nr) {
+    const block = taktBlock(doc, nr);
+    if (!block) return null;
+    const alle = takte(doc), r = strich(alle[block.ende], "right"), art = r ? text(r, "bar-style") : "";
+    return { anfang: hatWiederholung(strich(alle[block.start], "left"), "forward"),
+             ende: hatWiederholung(r, "backward") ? "wiederholung" : art === "light-light" ? "doppelt" : /heavy/.test(art) ? "schluss" : "einfach",
+             klammer: klammern(doc)[block.start], letzter: block.ende === alle.length - 1 };
+  }
+
+  /** Taktstriche und Klammer von Takt nr setzen (Felder wie in stricheBei). false: Es war nichts zu ändern. */
+  function stricheSetzen(doc, nr, neu) {
+    const block = taktBlock(doc, nr), jetzt = stricheBei(doc, nr);
+    if (!jetzt || (neu.anfang === jetzt.anfang && neu.ende === jetzt.ende && neu.klammer === jetzt.klammer)) return false;
+    const alle = takte(doc);
+    const setzen = (m, ort, stil, richtung) => {
+      const b = strichAnlegen(m, ort);
+      for (const k of [...kinder(b, "bar-style"), ...kinder(b, "repeat")]) k.remove();
+      if (stil) setzeText(b, "bar-style", stil, REIHENFOLGE.barline);
+      if (richtung) {
+        const w = doc.createElement("repeat");
+        w.setAttribute("direction", richtung);
+        einordnen(b, w);
+      }
+      if (!b.children.length) b.remove();
+    };
+    if (neu.anfang !== jetzt.anfang) setzen(alle[block.start], "left", neu.anfang ? "heavy-light" : "", neu.anfang ? "forward" : "");
+    if (neu.ende !== jetzt.ende) {
+      setzen(alle[block.ende], "right", { doppelt: "light-light", schluss: "light-heavy", wiederholung: "light-heavy" }[neu.ende] || "",
+             neu.ende === "wiederholung" ? "backward" : "");
+    }
+    if (neu.klammer !== jetzt.klammer) klammernSchreiben(doc, klammern(doc).map((n, i) => (i >= block.start && i <= block.ende ? neu.klammer : n)));
+    return true;
+  }
+
+  /** Klammern neu schreiben (nummern wie von klammern()); benachbarte Takte mit derselben Nummer liegen unter einer
+   *  gemeinsamen. Offen (ohne Haken) endet sie, wenn dort weder eine Wiederholung noch die nächste Klammer kommt. */
+  function klammernSchreiben(doc, nummern) {
+    const alle = takte(doc), offen = new Set();
+    alle.forEach((m, i) => {
+      for (const b of kinder(m, "barline")) {
+        for (const e of kinder(b, "ending")) { if (e.getAttribute("type") === "discontinue") offen.add(i); e.remove(); }
+        if (!b.children.length) b.remove();
+      }
+    });
+    const setzen = (m, ort, nr, art) => {
+      const e = doc.createElement("ending");
+      e.setAttribute("number", nr);
+      e.setAttribute("type", art);
+      einordnen(strichAnlegen(m, ort), e);
+    };
+    alle.forEach((m, i) => {
+      if (!nummern[i]) return;
+      if (nummern[i] !== nummern[i - 1]) setzen(m, "left", nummern[i], "start");
+      if (nummern[i] === nummern[i + 1]) return;
+      setzen(m, "right", nummern[i], !offen.has(i) && (hatWiederholung(strich(m, "right"), "backward") || nummern[i + 1]) ? "stop" : "discontinue");
+    });
+  }
+
+  /** Takt nr vor der Note el teilen: Was ab dort kommt, wird ein eigener Takt (die Erkennung hat den Taktstrich übersehen).
+   *  Rückgabe wie taktEinfuegenNach; null, wenn es dort nichts zu teilen gibt oder zwei Stimmen im Takt stehen. */
+  function taktTeilen(doc, nr, el) {
+    const m = takt(doc, nr);
+    while (el && kind(el, "chord")) el = el.previousElementSibling;
+    if (!m || !el || el.parentNode !== m || kind(m, "backup") || kind(m, "forward") || el === kind(m, "note")) return null;
+    while (el.previousElementSibling && el.previousElementSibling.tagName === "note" && kind(el.previousElementSibling, "grace")) el = el.previousElementSibling;
+    if (el === kind(m, "note")) return null;
+    faulenzerAufloesen(doc, nr);
+    const alle = takte(doc), danach = alle[alle.indexOf(m) + 1];
+    if (danach) faulenzerAufloesen(doc, danach.getAttribute("number"));
+    let ab = el;                                            // Angaben über der Note (Text, Lautstärke) gehen mit, ein Gabelende nicht
+    for (let k = el.previousElementSibling; k && ["direction", "attributes"].includes(k.tagName); k = k.previousElementSibling) {
+      const keil = keilVon(k);
+      if (keil && keil.getAttribute("type") === "stop") break;
+      ab = k;
+    }
+    const alt = alteNummern(doc), neu = doc.createElement("measure"), nummern = klammern(doc), stelle = alle.indexOf(m);
+    neu.setAttribute("number", "0");
+    for (let k = ab; k;) { const weiter = k.nextElementSibling; neu.appendChild(k); k = weiter; }
+    m.parentNode.insertBefore(neu, m.nextSibling);
+    nummern.splice(stelle + 1, 0, nummern[stelle]);
+    klammernSchreiben(doc, nummern);
+    const karte = nummerieren(doc, alt);
+    return { nr: Number(neu.getAttribute("number")), karte };
+  }
+
+  /** Takt nr mit dem nächsten verbinden (die Erkennung hat einen Taktstrich erfunden). Rückgabe wie taktLoeschen; null, wenn
+   *  kein Takt folgt oder einer der beiden eine Mehrtaktpause ist. */
+  function taktVerbinden(doc, nr) {
+    const block = taktBlock(doc, nr);
+    let alle = takte(doc);
+    if (!block || block.ende > block.start || !alle[block.start + 1]) return null;
+    const folgeBlock = taktBlock(doc, alle[block.start + 1].getAttribute("number"));
+    if (folgeBlock.ende > folgeBlock.start) return null;
+    for (const k of [block.start, block.start + 1, block.start + 2]) if (alle[k]) faulenzerAufloesen(doc, alle[k].getAttribute("number"));
+    alle = takte(doc);
+    const m = alle[block.start], weg = alle[block.start + 1], alt = alteNummern(doc);
+    alt.delete(weg);
+    const nummern = klammern(doc);
+    // zwei Ganztaktpausen bleiben eine; neben Noten hat eine Ganztaktpause keinen Platz
+    const nurPause = (x) => noten(x).every((n) => n.ganztakt);
+    if (nurPause(m) && !nurPause(weg)) for (const n of kinder(m, "note")) n.remove();
+    else if (nurPause(weg)) for (const n of kinder(weg, "note")) n.remove();
+    const r = strich(m, "right"), l = strich(weg, "left");
+    if (r) r.remove();
+    if (l) l.remove();
+    for (const p of kinder(weg, "print")) p.remove();
+    // eine neue Taktart gilt nicht mitten im Takt, sondern erst danach
+    const zeit = weg.querySelector("attributes > time"), danach = alle[block.start + 2];
+    if (zeit && danach && !hatAttribut(danach, "time")) attributEinsetzen(danach, zeit.cloneNode(true));
+    attributEntfernen(weg, "time");
+    for (const k of Array.from(weg.children)) m.appendChild(k);
+    weg.remove();
+    nummern[block.start] = nummern[block.start] || nummern[block.start + 1];
+    nummern.splice(block.start + 1, 1);
+    klammernSchreiben(doc, nummern);
+    const karte = nummerieren(doc, alt);
+    return { nr: Number(m.getAttribute("number")), karte };
   }
 
   /* ---------- Anpassung für den Notensatz (Verovio) ---------- */
@@ -1282,6 +1787,45 @@ const NotenXML = (() => {
     keilVon(ende).setAttribute("number", String(nr));
   }
 
+  /** Alle Gabeln der Reihe nach: [{ anfang, ende: <direction> oder null (halbe Gabel), leer: keine Note darüber }]. */
+  function gabeln(doc) {
+    const offen = new Map(), aus = [];
+    for (const m of takte(doc)) for (const k of Array.from(m.children)) {
+      if (k.tagName === "note") for (const g of offen.values()) g.leer = false;
+      const keil = k.tagName === "direction" ? keilVon(k) : null;
+      if (!keil) continue;
+      const nr = keil.getAttribute("number") || "1";
+      if (keil.getAttribute("type") !== "stop") {
+        offen.set(nr, { anfang: k, ende: null, leer: true });
+        aus.push(offen.get(nr));
+      } else if (offen.has(nr)) {
+        offen.get(nr).ende = k;
+        offen.delete(nr);
+      } else aus.push({ anfang: null, ende: k, leer: true });
+    }
+    return aus;
+  }
+
+  /** Halbe Gabeln und solche ohne Note darüber entfernen (nach dem Löschen von Noten und Takten). */
+  function gabelnRichten(doc) {
+    for (const g of gabeln(doc)) if (!g.anfang || !g.ende || g.leer) for (const d of [g.anfang, g.ende]) if (d) d.remove();
+  }
+
+  /** Bevor Takte verschwinden (weg: Set): Eine Gabel, die über ihren Rand reicht, endet davor oder beginnt danach. */
+  function gabelnVor(doc, weg) {
+    const alle = takte(doc);
+    for (const { anfang, ende } of gabeln(doc)) {
+      if (!anfang || !ende || weg.has(anfang.parentNode) === weg.has(ende.parentNode)) continue;
+      if (weg.has(ende.parentNode)) {
+        const m = alle.slice(0, alle.indexOf(ende.parentNode)).reverse().find((x) => !weg.has(x));
+        m.insertBefore(ende, textStelle(m, true, null));
+      } else {
+        const m = alle.slice(alle.indexOf(anfang.parentNode)).find((x) => !weg.has(x));
+        m.insertBefore(anfang, textStelle(m, false, null));
+      }
+    }
+  }
+
   /** Gabel setzen: art "crescendo" oder "diminuendo", von der gewählten Note (ohne: vom Taktanfang)
    *  bis zum Ende des Takts (bei einer Mehrtaktpause: des Blocks). */
   function gabelEinfuegen(doc, nr, art, vorNote) {
@@ -1634,12 +2178,16 @@ const NotenXML = (() => {
       for (let i = l.start; i <= l.ende; i++) {
         const m = alle[i], quelle = alle[i - 1];
         const alt = Array.from(m.children).filter((k) => ["note", "backup", "forward"].includes(k.tagName));
-        const vor = alt.length ? alt[0] : Array.from(m.children).find((k) => k.tagName === "barline") || null;
+        let letzte = null;
         for (const k of Array.from(quelle.children)) {
           if (!["note", "backup", "forward"].includes(k.tagName)) continue;
-          const kopie = k.cloneNode(true);
+          const kopie = k.cloneNode(true), platz = alt.shift();
           for (const x of Array.from(kopie.querySelectorAll("tie, tied, slur"))) x.remove();
-          m.insertBefore(kopie, vor);
+          // Note für Note ersetzen: Text, Lautstärke und Gabel dieses Takts bleiben an ihrer Stelle
+          if (platz) platz.replaceWith(kopie);
+          else if (letzte) letzte.after(kopie);
+          else m.insertBefore(kopie, strich(m, "right"));
+          letzte = kopie;
         }
         for (const k of alt) k.remove();
       }
@@ -1725,7 +2273,8 @@ const NotenXML = (() => {
   }
 
   function balkenSetzen(doc) {
-    for (const m of takte(doc)) balkenTakt(m, zustandBei(doc, m.getAttribute("number")));
+    const { alle, zustand } = ueberblick(doc);
+    alle.forEach((m, i) => balkenTakt(m, zustand[i]));
   }
 
   /* ---------- Schlüssel (für Transposition in den Bassschlüssel) ---------- */
@@ -1808,18 +2357,20 @@ const NotenXML = (() => {
   }
 
   return {
-    TEILE, laden, alsText, takte, takt, noten, info, pruefen, zustandBei, tonartAlter,
+    TEILE, laden, alsText, takte, takt, noten, info, pruefen, ueberblick, zustandBei, tonartAlter,
     notenwertSetzen, tonhoeheSetzen, stufe, vorzeichen, pauseUmschalten, loeschen, einfuegenNach,
     balkenSetzen, balkenTakt, schluesselSetzen, titelSetzen, titelLesen, tonname, beschriftung, dauerVon,
     vorzeichenTakt, vorzeichenSetzen, geltendesAlter, faulenzer, faulenzerAktualisieren, faulenzerAufloesen,
     ARTIKULATIONEN, artikulationen, artikulationUmschalten, fuerVerovio,
     taktBlock, taktEinfuegenNach, taktLoeschen, mehrtaktpauseSetzen, pausenLaenge,
-    TONARTEN, tonartText, taktartText, angabenBei, taktartSetzen, tonartSetzen,
+    TONARTEN, SCHLUESSEL, tonartText, taktartText, angabenBei, taktartSetzen, tonartSetzen, schluesselAendern,
+    boegenBei, boegenRichten, haltebogenUmschalten, bindebogenUmschalten, bindebogenLaenge, vorschlagUmschalten,
+    stricheBei, stricheSetzen, taktTeilen, taktVerbinden,
     texte, textEinfuegen, textEntfernen, istStudierzeichen,
     spielBloecke, ablauf, ablaufText,
     sprungArt, spruengeAuszeichnen, zeichenEinfuegen,
     kreuzUmschalten,
     dynamikLesen, dynamikBei, dynamikSetzen, dynamikEntfernen,
-    gabelEinfuegen, gabelVerlaengern, gabelEnde, lautstaerkeAngaben, pegelVerlauf, pegelAblauf, schlag, zeitmass,
+    gabelEinfuegen, gabelVerlaengern, gabelEnde, gabelnRichten, lautstaerkeAngaben, pegelVerlauf, pegelAblauf, schlag, zeitmass,
   };
 })();
