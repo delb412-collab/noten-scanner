@@ -214,6 +214,7 @@ const NotenXML = (() => {
       stimmen[n.stimme] = (stimmen[n.stimme] || 0) + n.dauer;
     }
     if (nurGanzpause) return { ok: true, soll, text: "Ganztaktpause" };
+    if (!Object.keys(stimmen).length) stimmen[1] = 0;     // nur Vorschläge: Der Takt ist leer
     // Kürzer erlaubt: Auftakt (implicit), erster/letzter Takt, neue Taktart, an Wiederholung/Doppelstrich
     const strich = (t) => t && Array.from(t.querySelectorAll("barline")).some((b) =>
       b.querySelector("repeat") || ["light-light", "light-heavy", "heavy-light"].includes(text(b, "bar-style")));
@@ -251,7 +252,21 @@ const NotenXML = (() => {
     return Math.round(d);
   }
 
+  /** Alle Töne des Akkords, zu dem note gehört, die Hauptnote zuerst; bei einer einzelnen Note nur sie. */
+  function akkordVon(note) {
+    let erste = note;
+    while (kind(erste, "chord") && erste.previousElementSibling && erste.previousElementSibling.tagName === "note") erste = erste.previousElementSibling;
+    const toene = [erste];
+    for (let n = erste.nextElementSibling; n && n.tagName === "note" && kind(n, "chord"); n = n.nextElementSibling) toene.push(n);
+    return toene;
+  }
+
+  /** Notenwert setzen, immer für den ganzen Akkord. */
   function notenwertSetzen(note, typ, punkte, triole) {
+    for (const ton of akkordVon(note)) wertSetzen(ton, typ, punkte, triole);
+  }
+
+  function wertSetzen(note, typ, punkte, triole) {
     const doc = note.ownerDocument, vorschlag = !!kind(note, "grace");
     let t = kind(note, "type");
     if (!t) { t = doc.createElement("type"); einordnen(note, t); }
@@ -270,12 +285,6 @@ const NotenXML = (() => {
     const r = kind(note, "rest");
     if (r) r.removeAttribute("measure");
     if (!vorschlag) setzeText(note, "duration", dauerVon(typ, punkte, triole), ["tie", "voice", "type"]);
-    // Akkordpartner bekommen denselben Wert
-    let naechste = note.nextElementSibling;
-    while (naechste && naechste.tagName === "note" && kind(naechste, "chord")) {
-      notenwertSetzen(naechste, typ, punkte, triole);
-      naechste = naechste.nextElementSibling;
-    }
   }
 
   function tonhoeheSetzen(note, schritt, oktave, alter) {
@@ -371,11 +380,24 @@ const NotenXML = (() => {
     for (const el of haltekette(note)) tonhoeheSetzen(el, n.schritt, n.oktave, alter);      // übergebundene Noten klingen gleich
   }
 
-  function pauseUmschalten(note, vorlage) {
-    const doc = note.ownerDocument;
+  /** Tonhöhe für eine neue Note an dieser Stelle: wie die letzte davor, sonst wie die nächste danach, sonst die Mittellinie. */
+  function tonVorlage(note) {
+    const doc = note.ownerDocument, m = note.parentNode, z = zustandBei(doc, m.getAttribute("number"));
+    const alle = takte(doc).flatMap((x) => kinder(x, "note")), i = alle.indexOf(note), klingt = (x) => !!kind(x, "pitch");
+    const v = alle.slice(0, i).reverse().find(klingt) || alle.slice(i + 1).find(klingt);
+    const p = v ? info(v) : null;
+    const [schritt, oktave] = p ? [p.schritt, p.oktave] : { G2: ["B", 4], F4: ["D", 3], C3: ["C", 4], C4: ["A", 3] }[z.schluessel] || ["B", 4];
+    // ein Vorzeichen gilt nur bis zum Taktende, danach wieder die Tonart
+    return { schritt, oktave, alter: p && v.parentNode === m ? p.alter : tonartAlter(z.fifths, schritt) };
+  }
+
+  /** Note zur Pause machen (den ganzen Akkord, gleich welcher Ton gewählt ist) oder umgekehrt. Rückgabe: die Pause oder Note. */
+  function pauseUmschalten(note) {
+    const doc = note.ownerDocument, toene = akkordVon(note);
+    note = toene[0];
     const n = info(note);
     if (n.pause) {
-      const v = vorlage && !vorlage.pause ? vorlage : { schritt: "B", oktave: 4, alter: 0 };
+      const v = tonVorlage(note);
       tonhoeheSetzen(note, v.schritt, v.oktave, v.alter);
       if (!kind(note, "type")) {                       // Ganztaktpause hatte keinen Notenwert
         const passend = [["whole", 0], ["half", 1], ["half", 0], ["quarter", 1], ["quarter", 0], ["eighth", 1], ["eighth", 0]]
@@ -383,46 +405,45 @@ const NotenXML = (() => {
         notenwertSetzen(note, passend[0], passend[1], false);
       }
     } else {
-      const partner = [note];                          // samt Akkordtönen: Eine Pause trägt keine Bögen
-      while (partner[partner.length - 1].nextElementSibling && kind(partner[partner.length - 1].nextElementSibling, "chord")) partner.push(partner[partner.length - 1].nextElementSibling);
-      boegenVor(doc, new Set(partner));
+      boegenVor(doc, new Set(toene));                  // eine Pause trägt keine Bögen …
+      for (const ton of toene.slice(1)) ton.remove();  // … und hat keine Akkordtöne
       const p = kind(note, "pitch");
       note.replaceChild(doc.createElement("rest"), p);
       if (kind(note, "grace")) { kind(note, "grace").remove(); notenwertSetzen(note, text(note, "type", "eighth"), 0, false); }
-      const acc = kind(note, "accidental");
-      if (acc) acc.remove();
+      for (const k of ["accidental", "notehead"]) if (kind(note, k)) kind(note, k).remove();
       for (const a of artikulationen(note)) if (a !== "fermata") artikulationEntfernen(note, a);
-      // Akkordpartner entfernen – eine Pause hat keine
-      let naechste = note.nextElementSibling;
-      while (naechste && naechste.tagName === "note" && kind(naechste, "chord")) {
-        const weg = naechste;
-        naechste = naechste.nextElementSibling;
-        weg.remove();
-      }
     }
+    return note;
   }
 
   function loeschen(note) {
     boegenVor(note.ownerDocument, new Set([note]));
-    const naechste = note.nextElementSibling;
-    if (!kind(note, "chord") && naechste && naechste.tagName === "note" && kind(naechste, "chord")) {
-      kind(naechste, "chord").remove();       // nächster Akkordton wird Hauptnote
+    if (kinder(note.parentNode, "note").length < 2) {    // die einzige Note: Der Takt wird leer
+      ganztaktpause(note, zustandBei(note.ownerDocument, note.parentNode.getAttribute("number")));
+      return;
+    }
+    const [haupt, naechste] = akkordVon(note);
+    if (note === haupt && naechste) {                    // der nächste Akkordton wird Hauptnote und bekommt ihre Zeichen
+      kind(naechste, "chord").remove();
+      const nt = kind(note, "notations"), ziel = kind(naechste, "notations");
+      if (nt && ziel) ziel.prepend(...nt.children);
+      else if (nt) einordnen(naechste, nt);
     }
     note.remove();
   }
 
   function einfuegenNach(note) {
+    if (info(note).ganztakt) {                           // leerer Takt: Aus der Pause wird die erste Note
+      pauseUmschalten(note);
+      notenwertSetzen(note, "quarter", 0, false);
+      return note;
+    }
     const kopie = note.cloneNode(true);
     const c = kind(kopie, "chord");
     if (c) c.remove();
     for (const b of kinder(kopie, "beam")) b.remove();
-    for (const n of Array.from(kopie.querySelectorAll("tie, tied, slur, tuplet"))) n.remove();
-    // hinter den Akkord der Vorlage setzen
-    let ziel = note;
-    while (ziel.nextElementSibling && ziel.nextElementSibling.tagName === "note" && kind(ziel.nextElementSibling, "chord")) {
-      ziel = ziel.nextElementSibling;
-    }
-    ziel.parentNode.insertBefore(kopie, ziel.nextSibling);
+    for (const n of Array.from(kopie.querySelectorAll("tie, tied, slur, tuplet, fermata"))) n.remove();
+    akkordVon(note).pop().after(kopie);                  // hinter den ganzen Akkord der Vorlage
     return kopie;
   }
 
@@ -466,14 +487,18 @@ const NotenXML = (() => {
     const z = zustandBei(doc, vorlageNr);
     const m = doc.createElement("measure");
     m.setAttribute("number", "0");
-    const note = doc.createElement("note");
-    const rest = doc.createElement("rest");
-    rest.setAttribute("measure", "yes");
-    note.appendChild(rest);
-    setzeText(note, "duration", Math.round(TEILE * 4 * z.beats / z.beatType));
-    setzeText(note, "voice", 1);
-    m.appendChild(note);
+    m.appendChild(ganztaktpause(doc.createElement("note"), z));
     return m;
+  }
+
+  /** <note> zur Ganztaktpause machen (z: was im Takt gilt). */
+  function ganztaktpause(note, z) {
+    const stimme = text(note, "voice", "1"), rest = note.ownerDocument.createElement("rest");
+    rest.setAttribute("measure", "yes");
+    note.replaceChildren(rest);
+    setzeText(note, "duration", Math.round(TEILE * 4 * z.beats / z.beatType));
+    setzeText(note, "voice", stimme);
+    return note;
   }
 
   /** Angabe (Taktart, Tonart, Schlüssel …) an ihren Platz am Taktanfang setzen: in <attributes> vor der ersten Note,
@@ -2119,10 +2144,11 @@ const NotenXML = (() => {
     }
   }
 
-  /** Artikulation an- oder ausschalten; Rückgabe: jetzt an? Punkt/Keil und Akzent/Marcato schließen
+  /** Artikulation an- oder ausschalten (im Akkord an der Hauptnote); Rückgabe: jetzt an? Punkt/Keil und Akzent/Marcato schließen
    *  sich aus. Pausen tragen nur eine Fermate. */
   function artikulationUmschalten(note, name) {
     if (!ART_NAMEN.includes(name)) return false;
+    note = akkordVon(note)[0];
     if (artikulationen(note).includes(name)) {
       artikulationEntfernen(note, name);
       return false;
@@ -2358,7 +2384,7 @@ const NotenXML = (() => {
 
   return {
     TEILE, laden, alsText, takte, takt, noten, info, pruefen, ueberblick, zustandBei, tonartAlter,
-    notenwertSetzen, tonhoeheSetzen, stufe, vorzeichen, pauseUmschalten, loeschen, einfuegenNach,
+    akkordVon, notenwertSetzen, tonhoeheSetzen, stufe, vorzeichen, pauseUmschalten, loeschen, einfuegenNach,
     balkenSetzen, balkenTakt, schluesselSetzen, titelSetzen, titelLesen, tonname, beschriftung, dauerVon,
     vorzeichenTakt, vorzeichenSetzen, geltendesAlter, faulenzer, faulenzerAktualisieren, faulenzerAufloesen,
     ARTIKULATIONEN, artikulationen, artikulationUmschalten, fuerVerovio,

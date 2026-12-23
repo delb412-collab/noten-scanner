@@ -90,11 +90,13 @@ neumascan, aber auf dem eigenen Vereins-Server und ohne Kosten pro Seite):
    einen Namen eintippt, behält seinen. Ändern lässt sich beides beim Speichern.
 2. **Takte prüfen:** Takte, bei denen die Erkennung unsicher war oder die Taktlänge nicht
    stimmt, sind **gelb** hinterlegt, automatisch korrigierte **blau**. Einen Takt antippen
-   zeigt das **Original aus dem Foto** und darunter die gelesene Fassung. Jede Note lässt sich
-   ändern (höher/tiefer, ♭ ♮ ♯, Notenwert, Punkt, Triole, Pause, einfügen, löschen, dazu
-   Staccato, Tenuto, Akzent, Marcato, Keil, Fermate, Vorschlag und der Kreuz-Notenkopf für
-   Stampfer); die Taktprüfung meldet sofort, ob der Takt aufgeht. „✓ Stimmt so“ nimmt die
-   Markierung weg. **Haltebogen** und **Bindebogen** setzt oder löscht ein Tippen auf die Note, bei
+   zeigt das **Original aus dem Foto** und darunter die gelesene Fassung; in der Partitur ist er
+   umrandet. Eine Note wählt man, indem man sie im gelesenen Takt antippt; ändern lässt sich alles
+   (höher/tiefer, ♭ ♮ ♯, Notenwert, Punkt, Triole, Pause, einfügen, löschen, dazu Staccato, Tenuto,
+   Akzent, Marcato, Keil, Fermate, Vorschlag und der Kreuz-Notenkopf für Stampfer; Notenwert, Pause
+   und Artikulation gelten für den ganzen Akkord). Der gelesene Takt bleibt beim Blättern zu den
+   Knöpfen stehen, die Taktprüfung meldet sofort, ob er aufgeht. „✓ Stimmt so“ nimmt die Markierung
+   weg, „Rückgängig“ springt zu dem Takt, dessen Änderung es zurücknimmt. **Haltebogen** und **Bindebogen** setzt oder löscht ein Tippen auf die Note, bei
    der sie beginnen; mit − und + reicht der Bindebogen über weniger oder mehr Noten, auch über den
    Taktstrich.
    Der Original-Ausschnitt zeigt den ganzen Takt mit beiden Taktstrichen. Fehlt ein Takt oder

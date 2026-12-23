@@ -91,8 +91,9 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
       // Pause und zurück
       N.pauseUmschalten(e5.el);
       const p = N.info(e5.el);
-      N.pauseUmschalten(e5.el, { schritt: "G", oktave: 4, alter: 0, pause: false });
-      gleich([p.pause, N.info(e5.el).schritt + N.info(e5.el).oktave], [true, "G4"], "Note -> Pause -> Note");
+      const danach = N.info(N.noten(N.takt(doc, 1)).find((x) => !x.pause).el);           // die erste Note des Stücks: Es gibt keine davor
+      N.pauseUmschalten(e5.el);
+      gleich([p.pause, N.info(e5.el).schritt + N.info(e5.el).oktave], [true, danach.schritt + danach.oktave], "Note -> Pause -> Note (Höhe wie die nächste)");
       // Einfügen
       const anzahl = N.noten(N.takt(doc, 1)).length;
       N.einfuegenNach(e5.el);
@@ -137,7 +138,7 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
 <measure number="2"><note><rest measure="yes"/><duration>4</duration></note></measure></part></score-partwise>`);
       const p5 = N.noten(N.takt(d5, 2))[0];
       gleich([p5.ganztakt, N.beschriftung(p5).wert], [true, "Takt"], "Ganztaktpause erkannt und beschriftet");
-      N.pauseUmschalten(p5.el, { schritt: "G", oktave: 4, alter: 0, pause: false });
+      N.pauseUmschalten(p5.el);
       gleich([N.info(p5.el).typ, N.info(p5.el).dauer], ["whole", 384], "Ganztaktpause -> Ganze Note");
 
       // ---------- Faulenzer (Taktwiederholung) ----------
@@ -177,7 +178,7 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
       const reihe = Array.from(a0.children).map((k) => k.tagName);
       gleich(reihe.indexOf("notations") > reihe.indexOf("type") && reihe.length === kinderVor.length + 1, true,
              "<notations> an der richtigen Stelle (" + reihe.join(",") + ")");
-      N.pauseUmschalten(a0, null);
+      N.pauseUmschalten(a0);
       gleich(N.artikulationen(a0), [], "Pause statt Note: Akzent entfernt");
       gleich([N.artikulationUmschalten(a0, "staccato"), N.artikulationUmschalten(a0, "fermata"), N.artikulationen(a0)],
              [false, true, ["fermata"]], "Pause: nur Fermate möglich");
@@ -503,6 +504,40 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
       N.notenwertSetzen(el(V, 1, 0), "16th", 1, true);
       gleich([lies(V), N.pruefen(V, 1).ok, !!el(V, 1, 0).querySelector("duration, dot, time-modification"), N.boegenBei(V, el(V, 1, 2)).vorschlagGeht], ["*C5 D5 E5", true, false, false],
              "Vorschlag zählt im Takt nicht mit; die letzte Note kann keiner sein");
+      N.loeschen(el(V, 1, 2));
+      N.loeschen(el(V, 1, 1));
+      gleich([lies(V), N.pruefen(V, 1).ok], ["*C5", true], "Nur noch ein Vorschlag: im einzigen Takt des Stücks ein Teiltakt");
+      // Letzte Note gelöscht: Ganztaktpause; „+ Note“ macht daraus eine Viertel, so hoch wie die letzte Note davor
+      const L = stueck([note("C5") + note("D5"), "<attributes><key><fifths>-2</fifths></key></attributes>" + note("B4", { typ: "half", d: 2 }), note("G5", { typ: "eighth", vor: "<grace/>" }), note("E5") + note("F5")]);
+      N.loeschen(el(L, 2, 0));
+      const leerer = N.noten(N.takt(L, 2))[0];
+      const eins = [leerer.ganztakt, leerer.dauer, N.pruefen(L, 2).text, N.pruefen(L, 3).text];
+      const erste = N.einfuegenNach(leerer.el), zweite = N.einfuegenNach(erste);
+      gleich([eins, erste === leerer.el, zweite === erste, lies(L).split(" | ")[1], N.pruefen(L, 2).ok], [[true, 192, "Ganztaktpause", "Zu kurz um eine Halbe (2/4-Takt)"], true, false, "D5 D5", true],
+             "Einzige Note gelöscht: Ganztaktpause; „+ Note“ füllt den Takt mit Vierteln in der Lage davor");
+      const hoehe = (schluessel, tonart, rest) => { const X = stueck([`<attributes><key><fifths>${tonart}</fifths></key><clef><sign>${schluessel[0]}</sign><line>${schluessel[1]}</line></clef></attributes>` + '<note><rest measure="yes"/><duration>2</duration><voice>1</voice></note>', ...rest]);
+        N.pauseUmschalten(el(X, 1, 0)); const i = N.noten(N.takt(X, 1))[0]; return `${i.schritt}${i.oktave}${{ 1: "#", "-1": "b" }[i.alter] || ""} ${i.typ}`; };
+      gleich([hoehe("G2", -2, []), hoehe("F4", 0, []), hoehe("F4", 2, []), hoehe("C4", 3, []), hoehe("F4", 1, [note("F2") + note("G2")])], ["B4b half", "D3 half", "D3 half", "A3 half", "F2# half"],
+             "Erste Note im leeren Stück: Mittellinie des Schlüssels, Vorzeichen nach der Tonart; sonst wie die nächste Note");
+      // Akkord: Notenwert, Pause und Zeichen gelten für alle Töne, gleich welcher gewählt ist
+      const dazu = (ton) => note(ton).replace("<note>", "<note><chord/>");
+      const akkord = () => stueck([note("C5", { mehr: "<fermata/>" }) + dazu("E5") + dazu("G5") + note("D5")]);
+      const K = akkord();
+      N.notenwertSetzen(el(K, 1, 1), "eighth", 1, false);
+      gleich(N.noten(N.takt(K, 1)).map((x) => `${x.schritt} ${x.typ} ${x.punkte} ${x.dauer}`), ["C eighth 1 72", "E eighth 1 72", "G eighth 1 72", "D quarter 0 96"], "Notenwert am mittleren Akkordton: der ganze Akkord");
+      const an = N.artikulationUmschalten(el(K, 1, 2), "accent"), haupt = N.artikulationen(el(K, 1, 0)), aus = N.artikulationUmschalten(el(K, 1, 1), "accent");
+      gleich([an, haupt, aus, N.artikulationen(el(K, 1, 0))], [true, ["accent", "fermata"], false, ["fermata"]], "Artikulation am Akkordton steht an der Hauptnote und geht von jedem Ton aus wieder weg");
+      N.artikulationUmschalten(el(K, 1, 0), "accent");
+      const dahinter = N.einfuegenNach(el(K, 1, 1));
+      gleich([N.noten(N.takt(K, 1)).findIndex((x) => x.el === dahinter), N.artikulationen(dahinter)], [3, []], "„+ Note“ am Akkordton: neue Note hinter dem Akkord");
+      gleich(N.artikulationen(N.einfuegenNach(el(K, 1, 0))), ["accent"], "„+ Note“ übernimmt die Artikulation, nicht die Fermate");
+      N.loeschen(el(K, 1, 0));
+      gleich([N.noten(N.takt(K, 1)).slice(0, 2).map((x) => [x.schritt, x.akkord]), N.artikulationen(el(K, 1, 0))], [[["E", false], ["G", true]], ["accent", "fermata"]], "Hauptnote gelöscht: Der nächste Ton bekommt ihre Zeichen");
+      const Q = akkord();
+      N.kreuzUmschalten(el(Q, 1, 0));
+      const stille = N.pauseUmschalten(el(Q, 1, 2));
+      gleich([N.noten(N.takt(Q, 1)).map((x) => [x.pause, x.akkord, x.kreuz]), stille === el(Q, 1, 0), N.artikulationen(stille)], [[[true, false, false], [false, false, false]], true, ["fermata"]],
+             "Pause am letzten Akkordton: aus dem ganzen Akkord wird eine Pause, ohne Kreuzkopf");
       }
       return pr;
     }, XML);

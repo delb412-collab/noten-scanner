@@ -236,23 +236,22 @@
     <button type="button" class="knopf leise" onclick="this.closest('dialog').close()">Fertig</button>
   </div>
   <ul id="takt-gruende" class="gruende"></ul>
-  <div class="vergleich">
-    <div><span class="klein grau">Original</span><canvas id="takt-original"></canvas>
-      <p id="takt-original-fehlt" class="klein grau versteckt">Kein Bildausschnitt vorhanden.</p></div>
-    <div><span class="klein grau">Gelesen</span><div id="takt-vorschau" class="vorschau"></div></div>
+  <div class="original"><span class="klein grau">Original</span><canvas id="takt-original" role="img" aria-label="Ausschnitt aus dem Foto"></canvas>
+    <p id="takt-original-fehlt" class="klein grau versteckt">Kein Bildausschnitt vorhanden.</p></div>
+  <div class="gelesen"><span class="klein grau">Gelesen – Note antippen und ändern</span>
+    <div id="takt-vorschau" class="vorschau"></div>
+    <div id="takt-noten" class="notenchips" aria-label="Noten im Takt"></div>
   </div>
-  <div id="takt-noten" class="notenchips" aria-label="Noten im Takt"></div>
   <div id="takt-werkzeug" class="werkzeug">
-    <div class="reihe">
+    <div class="reihe hoehe">
       <button id="takt-hoch" type="button">▲ höher</button><button id="takt-runter" type="button">▼ tiefer</button>
       <button type="button" data-alter="-1" aria-label="b">♭</button><button type="button" data-alter="0" aria-label="Auflösungszeichen">♮</button><button type="button" data-alter="1" aria-label="Kreuz">♯</button>
     </div>
     <div class="reihe werte" aria-label="Notenwert">
       <button type="button" data-wert="whole">Ganze</button><button type="button" data-wert="half">Halbe</button><button type="button" data-wert="quarter">Viertel</button><button type="button" data-wert="eighth">Achtel</button><button type="button" data-wert="16th">16tel</button><button type="button" data-wert="32nd">32tel</button>
     </div>
-    <div class="reihe">
-      <button id="takt-punkt" type="button">Punkt</button><button id="takt-triole" type="button">Triole</button>
-      <button id="takt-pause" type="button" aria-label="Note in Pause umwandeln">→ Pause</button><button id="takt-kreuz" type="button" title="Kreuz-Notenkopf (Stampfen, Klatschen)" aria-label="Kreuz-Notenkopf">× Kopf</button><button id="takt-neu" type="button">+ Note</button><button id="takt-loeschen" type="button" aria-label="Note löschen">🗑</button>
+    <div class="reihe symbole">
+      <button id="takt-punkt" type="button"><svg viewBox="0 0 34 18" aria-hidden="true"><ellipse cx="14" cy="14.5" rx="4" ry="3"/><path d="M17.6 14V1"/><circle cx="23" cy="14" r="1.7"/></svg><small>Punkt</small></button><button id="takt-triole" type="button"><b aria-hidden="true"><i>3</i></b><small>Triole</small></button><button id="takt-pause" type="button" aria-label="Note in Pause umwandeln"><b aria-hidden="true">⇄</b><small>Pause</small></button><button id="takt-kreuz" type="button" title="Kreuz-Notenkopf (Stampfen, Klatschen)" aria-label="Kreuz-Notenkopf"><b aria-hidden="true">×</b><small>Kopf</small></button><button id="takt-neu" type="button" title="Note hinter der gewählten einfügen" aria-label="Note einfügen"><b aria-hidden="true">+</b><small>Note</small></button><button id="takt-loeschen" type="button" aria-label="Note löschen"><b aria-hidden="true">🗑</b><small>Löschen</small></button>
     </div>
     <div class="reihe artikulation" aria-label="Artikulation">
       <button type="button" data-artikulation="staccato" title="Staccato (Punkt)"><b aria-hidden="true">·</b><small>Stacc.</small></button><button type="button" data-artikulation="tenuto" title="Tenuto (Strich)"><b aria-hidden="true">–</b><small>Tenuto</small></button><button type="button" data-artikulation="accent" title="Akzent"><b aria-hidden="true">&gt;</b><small>Akzent</small></button><button type="button" data-artikulation="strong-accent" title="Marcato"><b aria-hidden="true">^</b><small>Marcato</small></button><button type="button" data-artikulation="staccatissimo" title="Staccatissimo (Keil)"><b aria-hidden="true">▾</b><small>Keil</small></button><button type="button" data-artikulation="fermata" title="Fermate"><b aria-hidden="true">𝄐</b><small>Fermate</small></button>

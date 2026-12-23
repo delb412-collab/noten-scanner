@@ -69,6 +69,8 @@ function lauf([xml, schritte, saat]) {
         if (ab && !partner(folge[i - 1], "start")) f.push("Haltebogen ohne Anfang, " + wo(t.el));
         if (t.vorschlag ? t.el.querySelector("duration") : !(t.dauer > 0)) f.push("Dauer falsch, " + wo(t.el));
       }
+      if (toene.length > 1 && (toene.some((t) => t.pause) || new Set(toene.map((t) => [t.typ, t.punkte, t.triole, t.dauer, t.vorschlag].join())).size > 1)) f.push("Akkord uneinheitlich, " + wo(toene[0].el));
+      if (toene.slice(1).some((t) => N.artikulationen(t.el).length)) f.push("Zeichen an einem Akkordton statt an der Hauptnote, " + wo(toene[0].el));
       const [an, ab] = ["start", "stop"].map((art) => toene.reduce((s, t) => s + marken(t.el, "slur", art), 0));
       if (an > 1 || ab > 1) f.push("zwei Bögen an einer Note, " + wo(toene[0].el));
       if (ab) { if (bogen === null) f.push("Bindebogen ohne Anfang, " + wo(toene[0].el)); bogen = null; }
@@ -115,9 +117,9 @@ function lauf([xml, schritte, saat]) {
     runter: (nr) => aendern(nr, (t, z) => N.stufe(t.el, -1, z.fifths)),
     vorzeichen: (nr) => aendern(nr, (t) => N.vorzeichen(t.el, zufall(3) - 1)),
     notenwert: (nr) => aendern(nr, (t) => N.notenwertSetzen(t.el, aus(["whole", "half", "quarter", "eighth", "16th"]), zufall(2), !zufall(4))),
-    pause: (nr) => aendern(nr, (t, z, liste, i) => N.pauseUmschalten(t.el, liste.slice(0, i).reverse().find((q) => !q.pause))),
+    pause: (nr) => aendern(nr, (t) => N.pauseUmschalten(t.el)),
     note: (nr) => aendern(nr, (t) => N.einfuegenNach(t.el)),
-    loeschen: (nr) => aendern(nr, (t, z, liste) => { if (liste.length > 1) N.loeschen(t.el); }),
+    loeschen: (nr) => aendern(nr, (t) => N.loeschen(t.el)),
     artikulation: (nr) => aendern(nr, (t) => { if (!t.pause) N.artikulationUmschalten(t.el, aus(N.ARTIKULATIONEN).name); }),
     haltebogen: (nr) => aendern(nr, (t) => { if (N.boegenBei(doc, t.el).haltenGeht) N.haltebogenUmschalten(doc, t.el); }),
     bindebogen: (nr) => aendern(nr, (t) => { if (N.boegenBei(doc, t.el).bindenGeht) N.bindebogenUmschalten(doc, t.el); }),

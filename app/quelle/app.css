@@ -11,6 +11,7 @@
   -webkit-text-size-adjust: 100%;
 }
 * { box-sizing: border-box; }
+button, label, select, .vorschau { touch-action: manipulation; }      /* schnelles Tippen vergrößert die Seite nicht */
 html, body { margin: 0; background: var(--grund); color: var(--text);
   font: 17px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 body { padding-bottom: env(safe-area-inset-bottom); }
@@ -113,6 +114,7 @@ body:has(#partitur:not(.versteckt) #spiel-leiste:not(.versteckt)) .meldung { bot
 rect.takt-hinterlegung { pointer-events: none; }
 rect.takt-hinterlegung.unsicher { fill: #ffb703; fill-opacity: 0.35; }
 rect.takt-hinterlegung.korrigiert { fill: #8ecae6; fill-opacity: 0.28; }
+rect.takt-rahmen { pointer-events: none; fill: none; color: var(--blau); stroke: currentColor; stroke-width: 2px; vector-effect: non-scaling-stroke; }
 .noten g.spielt, .vorschau g.gewaehlt { fill: #d62828; color: #d62828; }
 .farbe { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-left: 6px; }
 .farbe.unsicher { background: rgba(255,183,3,0.6); }
@@ -139,20 +141,28 @@ rect.takt-hinterlegung.korrigiert { fill: #8ecae6; fill-opacity: 0.28; }
 
 /* ---------- Takt-Editor (Blatt von unten) ---------- */
 dialog.blatt { position: fixed; inset: auto 0 0 0; margin: 0; width: 100%; max-width: 720px; margin-inline: auto; max-height: 70vh;
-  overflow-y: auto; border-radius: 16px 16px 0 0; padding: 10px 12px calc(env(safe-area-inset-bottom) + 12px);
+  overflow-y: auto; border-radius: 16px 16px 0 0; padding: 0 12px calc(env(safe-area-inset-bottom) + 12px);
+  background: linear-gradient(#fff, #fff);                        /* als reine Farbe malt Chrome die runden Ecken schwarz */
   box-shadow: 0 -6px 24px rgba(0,0,0,0.18); z-index: 10; }
-.blatt-kopf { display: flex; align-items: center; gap: 6px; }
-.blatt-kopf strong { flex: 1; font-size: 18px; }
+/* Beim Blättern zu den Knöpfen bleiben Kopfzeile, gelesener Takt und Notenleiste oben stehen: Man sieht, was man ändert. */
+.blatt-kopf { display: flex; align-items: center; gap: 6px; position: sticky; top: 0; z-index: 2; height: 56px; padding-top: 8px; background: #fff; }
+.blatt-kopf strong { flex: 1; font-size: 18px; white-space: nowrap; }
+.blatt-kopf .knopf { white-space: nowrap; }
+.blatt-kopf #takt-weiter { flex: 0 1 auto; min-width: 0; display: block; overflow: hidden; text-overflow: ellipsis; }
+.gelesen { position: sticky; top: 56px; z-index: 1; background: #fff; margin-top: 6px; box-shadow: 0 8px 6px -8px rgba(0,0,0,0.3); }
+body:has(#dialog-takt[open]) .partitur-haupt { padding-bottom: 85vh; }   /* auch der letzte Takt lässt sich über das Fenster blättern */
+@media (max-height: 480px) { .gelesen { position: static; } }        /* Handy quer: Der Platz reicht nicht */
+@media (max-height: 640px) { .gelesen > .klein { display: none; } dialog.blatt { max-height: 78vh; } }
 .gruende { margin: 4px 0 8px; padding-left: 18px; font-size: 14px; color: #444; }
 .gruende .gut { color: var(--gruen); list-style: none; margin-left: -18px; }
 .gruende .schlecht { color: var(--rot); list-style: none; margin-left: -18px; font-weight: 600; }
-.vergleich { display: grid; gap: 6px; }
-.vergleich canvas { width: 100%; height: auto; max-height: 150px; object-fit: contain; border: 1px solid #e1e5ea;
+.original canvas { width: 100%; height: auto; max-height: min(150px, 19vh); object-fit: contain; border: 1px solid #e1e5ea;
   border-radius: 8px; display: block; background: #fff; }
-.vorschau { border: 1px solid #e1e5ea; border-radius: 8px; background: #fff; min-height: 60px; display: flex; justify-content: center; }
-.vorschau svg { width: 100%; max-height: 150px; height: auto; display: block; }
+.vorschau { border: 1px solid #e1e5ea; border-radius: 8px; background: #fff; min-height: 60px; display: flex; justify-content: center; cursor: pointer; }
+.vorschau g.mNum { display: none; }      /* steht im Titel; zweistellige Zahlen ragten links hinaus */
+.vorschau svg { width: 100%; max-height: min(150px, 17vh); height: auto; display: block; }
 .werkzeug button:disabled { color: #c3c9d1; }
-.notenchips { display: flex; gap: 6px; overflow-x: auto; padding: 10px 0 6px; -webkit-overflow-scrolling: touch; }
+.notenchips { display: flex; gap: 6px; overflow-x: auto; padding: 8px 0; -webkit-overflow-scrolling: touch; }
 .notenchip { flex: none; display: grid; justify-items: center; gap: 0; min-width: 52px; min-height: 52px; padding: 4px 8px;
   border-radius: 10px; border: 1px solid #cdd5df; background: #fff; font: inherit; color: var(--text); }
 .notenchip .wert { font-size: 15px; color: var(--grau); }
@@ -169,20 +179,25 @@ dialog.blatt { position: fixed; inset: auto 0 0 0; margin: 0; width: 100%; max-w
 .werkzeug .pausen > span { flex: 1; text-align: center; }
 .werkzeug .pausen button { flex: 0 0 52px; font-size: 20px; }
 /* Sechs gleich breite Knöpfe in einer Reihe (Notenwerte, Artikulation) – sonst bricht der sechste um */
-.werkzeug .reihe.werte, .werkzeug .reihe.artikulation { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
-.werkzeug .reihe.werte button, .werkzeug .reihe.artikulation button { min-width: 0; padding: 4px 1px; font-size: 14px; }
+.werkzeug .reihe.hoehe { display: grid; grid-template-columns: 3fr 3fr 2fr 2fr 2fr; }
+.werkzeug .reihe.hoehe button { min-width: 0; padding-inline: 2px; white-space: nowrap; }
+.werkzeug .reihe.werte, .werkzeug .reihe.artikulation, .werkzeug .reihe.symbole { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.werkzeug .reihe.werte button, .werkzeug .reihe.artikulation button, .werkzeug .reihe.symbole button { min-width: 0; padding: 4px 1px; font-size: 14px; }
 .werkzeug .reihe.ganzer-takt { display: grid; grid-template-columns: 1fr 1fr; }
 .werkzeug .ganzer-takt .pausen, .werkzeug #takt-striche, .werkzeug .boegen .pausen { grid-column: 1 / -1; }
 .werkzeug .reihe.boegen { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .werkzeug .boegen > button { display: grid; justify-items: center; align-content: center; gap: 2px; line-height: 1.1; }
-.werkzeug .boegen svg { width: 34px; height: 18px; fill: currentColor; }
-.werkzeug .boegen path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.werkzeug .reihe svg { width: 34px; height: 18px; fill: currentColor; }
+.werkzeug .reihe path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .werkzeug .boegen small { font-size: 11.5px; }
-.werkzeug .artikulation button { display: grid; justify-items: center; align-content: center; line-height: 1.1; }
-.werkzeug .artikulation b { font-size: 18px; }
-.werkzeug .artikulation small { font-size: 10.5px; }
+.werkzeug .artikulation button, .werkzeug .symbole button { display: grid; justify-items: center; align-content: center; line-height: 1.1; }
+.werkzeug .artikulation b, .werkzeug .symbole b { font-size: 18px; }
+.werkzeug .artikulation small, .werkzeug .symbole small { font-size: 10.5px; white-space: nowrap; }
 @media (max-width: 360px) {
   .werkzeug .reihe.werte button { font-size: 13px; }
+  .werkzeug .reihe.hoehe button { font-size: 14px; }
+  .blatt-kopf .knopf { padding-inline: 8px; font-size: 15px; }
+  .werkzeug .artikulation small, .werkzeug .symbole small { font-size: 10px; }
   dialog form { gap: 10px; }
   dialog form > .zeile .knopf { flex: 1 1 auto; padding-inline: 8px; }        /* „Abbrechen“ und „Übernehmen“ in einer Reihe */
 }

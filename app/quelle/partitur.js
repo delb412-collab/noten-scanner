@@ -599,17 +599,40 @@ const Partitur = (() => {
       g.classList.toggle("takt-unsicher", art === "unsicher");
       g.classList.toggle("takt-korrigiert", art === "korrigiert");
       if (!art) continue;
-      const band = taktBand(g);
-      if (!band) continue;
-      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-      rect.setAttribute("class", "takt-hinterlegung " + art);
-      rect.setAttribute("x", band.x);
-      rect.setAttribute("y", band.y);
-      rect.setAttribute("width", band.breite);
-      rect.setAttribute("height", band.hoehe);
-      rect.setAttribute("rx", band.rund);
-      g.insertBefore(rect, g.firstChild);
+      bandSetzen(g, "takt-hinterlegung " + art);
     }
+    rahmenSetzen();
+  }
+
+  function bandSetzen(g, klasse) {
+    const band = taktBand(g);
+    if (!band) return null;
+    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    rect.setAttribute("class", klasse);
+    rect.setAttribute("x", band.x);
+    rect.setAttribute("y", band.y);
+    rect.setAttribute("width", band.breite);
+    rect.setAttribute("height", band.hoehe);
+    rect.setAttribute("rx", band.rund);
+    return g.insertBefore(rect, g.firstChild);
+  }
+
+  /** Den Takt, der im Fenster offen ist, in der Partitur umranden. */
+  function rahmenSetzen() {
+    const feld = $("#partitur-noten");
+    for (const r of feld.querySelectorAll("rect.takt-rahmen")) r.remove();
+    if (!$("#dialog-takt").open) return null;
+    const g = Array.from(feld.querySelectorAll("g.measure")).find((x) => idZuTakt.get(x.id) === editorTakt);
+    return g ? bandSetzen(g, "takt-rahmen") || g : null;
+  }
+
+  /** Den offenen Takt in den Streifen blättern, der zwischen Kopfzeile und Fenster frei bleibt. */
+  function taktZeigen() {
+    const r = rahmenSetzen();
+    if (!r) return;
+    const takt = r.getBoundingClientRect(), oben = $("#partitur .kopf").getBoundingClientRect().bottom, unten = $("#dialog-takt").getBoundingClientRect().top;
+    if (takt.top >= oben && takt.bottom <= unten) return;
+    window.scrollBy({ top: (takt.top + takt.bottom - oben - unten) / 2, behavior: "smooth" });
   }
 
   /** Band eines Takts für die farbige Hinterlegung: so breit wie die Notenlinien des Takts, oben und
@@ -665,13 +688,13 @@ const Partitur = (() => {
   function taktOeffnen(n) {
     if (n === undefined || n === null) return;
     zeichnenFertig();
+    const d = $("#dialog-takt"), anderer = n !== editorTakt || !d.open;
     editorTakt = n;
     editorAuswahl = 0;
-    const g = Array.from($("#partitur-noten").querySelectorAll("g.measure")).find((x) => idZuTakt.get(x.id) === n);
-    if (g) g.scrollIntoView({ block: "center", behavior: "smooth" });
     editorZeichnen();
-    const d = $("#dialog-takt");
     if (!d.open) d.show();
+    if (anderer) d.scrollTop = 0;                       // mit Original und Gelesenem anfangen, nicht bei den Knöpfen
+    taktZeigen();
   }
 
   function editorZeichnen() {
@@ -697,10 +720,10 @@ const Partitur = (() => {
     for (const g of (info && info.gruende) || []) zeilen.push(`<li>${textSicher(g)}</li>`);
     if (P.bestaetigt.has(n)) zeilen.push(`<li class="gut">Von dir als richtig bestätigt</li>`);
     $("#takt-gruende").innerHTML = zeilen.join("");
-    originalZeigen(info);
-    taktVorschau(n);
     const noten = NotenXML.noten(m);
     if (editorAuswahl >= noten.length) editorAuswahl = Math.max(0, noten.length - 1);
+    originalZeigen(info);
+    taktVorschau(n);
     const leiste = $("#takt-noten");
     leiste.innerHTML = "";
     noten.forEach((x, i) => {
@@ -713,6 +736,11 @@ const Partitur = (() => {
       knopf.addEventListener("click", () => { editorAuswahl = i; editorZeichnen(); });
       leiste.appendChild(knopf);
     });
+    const chip = leiste.children[editorAuswahl];
+    if (chip) {                                         // gewählte Note in die Mitte der Leiste holen, wenn sie nicht zu sehen ist
+      const c = chip.getBoundingClientRect(), l = leiste.getBoundingClientRect();
+      if (c.left < l.left || c.right > l.right) leiste.scrollLeft += (c.left + c.right - l.left - l.right) / 2;
+    }
     const gewaehlt = noten[editorAuswahl];
     for (const k of document.querySelectorAll("#takt-werkzeug [data-wert]")) {
       k.classList.toggle("an", !!gewaehlt && k.dataset.wert === gewaehlt.typ);
@@ -721,7 +749,7 @@ const Partitur = (() => {
     $("#takt-triole").classList.toggle("an", !!gewaehlt && gewaehlt.triole);
     $("#takt-kreuz").classList.toggle("an", !!gewaehlt && gewaehlt.kreuz);
     $("#takt-kreuz").disabled = !gewaehlt || gewaehlt.pause;
-    $("#takt-pause").textContent = gewaehlt && gewaehlt.pause ? "→ Note" : "→ Pause";
+    $("#takt-pause small").textContent = gewaehlt && gewaehlt.pause ? "Note" : "Pause";
     $("#takt-pause").setAttribute("aria-label", gewaehlt && gewaehlt.pause ? "Pause in Note umwandeln" : "Note in Pause umwandeln");
     for (const k of document.querySelectorAll("#takt-hoch, #takt-runter, #takt-werkzeug [data-alter]")) {
       k.disabled = !gewaehlt || gewaehlt.pause;
@@ -729,7 +757,7 @@ const Partitur = (() => {
     for (const k of document.querySelectorAll("#takt-werkzeug [data-alter]")) {
       k.classList.toggle("an", !!gewaehlt && !gewaehlt.pause && Number(k.dataset.alter) === gewaehlt.alter);
     }
-    const arten = gewaehlt ? NotenXML.artikulationen(gewaehlt.el) : [];
+    const arten = gewaehlt ? NotenXML.artikulationen(NotenXML.akkordVon(gewaehlt.el)[0]) : [];
     for (const k of document.querySelectorAll("#takt-werkzeug [data-artikulation]")) {
       k.classList.toggle("an", arten.includes(k.dataset.artikulation));
       k.setAttribute("aria-pressed", arten.includes(k.dataset.artikulation) ? "true" : "false");
@@ -771,12 +799,50 @@ const Partitur = (() => {
     vrvTakt.select({ measureRange: `${pos}-${pos}` });
     vrvTakt.loadData(anzeigeText());
     $("#takt-vorschau").innerHTML = vrvTakt.renderToSVG(1);
-    const kopf = Array.from($("#takt-vorschau").querySelectorAll("g.note, g.rest, g.mRest"));
-    const nr = Array.from(NotenXML.noten(NotenXML.takt(P.doc, n)));
-    if (kopf[editorAuswahl] && nr.length === kopf.length) kopf[editorAuswahl].classList.add("gewaehlt");
+    const kopf = vorschauNoten()[editorAuswahl];
+    if (kopf) kopf.classList.add("gewaehlt");
+  }
+
+  /** Noten und Pausen im Bild „Gelesen“, in derselben Reihenfolge wie in der Notenleiste; leer, wenn sie sich nicht zuordnen
+   *  lassen (Mehrtaktpause, Wiederholungstakt). */
+  function vorschauNoten() {
+    const kopf = Array.from($("#takt-vorschau").querySelectorAll("g.note, g.rest, g.mRest")), m = NotenXML.takt(P.doc, editorTakt);
+    return m && NotenXML.noten(m).length === kopf.length ? kopf : [];
+  }
+
+  /** Note im Bild antippen: Gewählt wird die nächste am Finger; seitlich zählt der Abstand mehr als in der Höhe. */
+  function noteAusBild(ereignis) {
+    let beste = -1, kleinster = Infinity;
+    vorschauNoten().forEach((g, i) => {
+      const r = (g.querySelector("g.notehead") || g).getBoundingClientRect();
+      const abstand = Math.hypot(ereignis.clientX - (r.left + r.right) / 2, 0.4 * (ereignis.clientY - (r.top + r.bottom) / 2));
+      if (abstand < kleinster) { kleinster = abstand; beste = i; }
+    });
+    if (beste < 0 || beste === editorAuswahl) return;
+    editorAuswahl = beste;
+    editorZeichnen();
   }
 
   let ausschnittNr = 0;
+  /** Ausschnitt ohne die weißen Zeilen oben und unten: [y0, y1]. So bleibt im Fenster mehr Platz für die Knöpfe. */
+  function ohneRand(bild, [x0, y0, x1, y1]) {
+    const b = 360, f = b / (x1 - x0), h = Math.max(1, Math.round((y1 - y0) * f));
+    const klein = document.createElement("canvas");
+    klein.width = b;
+    klein.height = h;
+    const c = klein.getContext("2d", { willReadFrequently: true });
+    c.fillStyle = "#fff";
+    c.fillRect(0, 0, b, h);
+    c.drawImage(bild, x0, y0, x1 - x0, y1 - y0, 0, 0, b, h);
+    const punkte = c.getImageData(0, 0, b, h).data;
+    const leer = (y) => { for (let x = 0; x < b; x++) if (punkte[4 * (y * b + x)] < 160) return false; return true; };
+    let oben = 0, unten = h;
+    while (oben < h && leer(oben)) oben++;
+    while (unten > oben && leer(unten - 1)) unten--;
+    if (unten - oben < 10) return [y0, y1];                // nichts zu erkennen: lieber alles zeigen
+    return [y0 + Math.max(0, oben - 10) / f, y0 + Math.min(h, unten + 10) / f];
+  }
+
   async function originalZeigen(info) {
     const leinwand = $("#takt-original");
     const box = info && info.box;
@@ -787,7 +853,7 @@ const Partitur = (() => {
     leinwand.classList.toggle("versteckt", !bild);
     $("#takt-original-fehlt").classList.toggle("versteckt", !!bild);
     if (!bild) return;
-    const [x0, y0, x1, y1] = box;
+    const [x0, , x1] = box, [y0, y1] = ohneRand(bild, box);
     const breite = leinwand.clientWidth || 340;
     const faktor = (breite * (window.devicePixelRatio || 1)) / (x1 - x0);
     leinwand.width = Math.round((x1 - x0) * faktor);
@@ -822,14 +888,49 @@ const Partitur = (() => {
     return bild;
   }
 
+  /** Stand vor einer Änderung, um sie zurücknehmen zu können. umbau: Sie betrifft mehrere Takte oder ihre Nummern. */
+  function standVorher(umbau = false) {
+    return { xml: NotenXML.alsText(P.doc), takt: editorTakt, auswahl: editorAuswahl, bestaetigt: P.bestaetigt.has(editorTakt),
+             umbau: umbau && { takte: Array.from(P.takte.values()), bestaetigt: Array.from(P.bestaetigt) } };
+  }
+
+  function standMerken(stand) {
+    P.rueckgaengig.push(stand);
+    if (P.rueckgaengig.length > 50) P.rueckgaengig.shift();
+  }
+
+  /** Letzte Änderung zurücknehmen und zeigen, wo sie war: Sie kann in einem anderen Takt liegen als dem offenen. */
+  function ruecknehmen() {
+    const alt = P.rueckgaengig.pop();
+    if (!alt) return;
+    const anderer = alt.takt !== editorTakt;
+    P.doc = NotenXML.laden(alt.xml);
+    if (alt.umbau) {                                    // auch die Zuordnung zurück
+      P.takte = new Map(alt.umbau.takte.map((t) => [t.nr, t]));
+      P.bestaetigt = new Set(alt.umbau.bestaetigt);
+    } else if (alt.bestaetigt) P.bestaetigt.add(alt.takt);
+    else P.bestaetigt.delete(alt.takt);                 // „Stimmt so“ galt dem geänderten Takt
+    editorTakt = alt.takt;
+    editorAuswahl = alt.auswahl;
+    kopfSetzen();                                       // der Titel kann inzwischen beim Speichern geändert worden sein
+    P.geaendert = P.handarbeit = true;
+    if (alt.umbau) zeichnen(); else zeichnenBald();
+    editorZeichnen();
+    if (anderer) {
+      $("#dialog-takt").scrollTop = 0;
+      melden(`Takt ${alt.takt}: Änderung zurückgenommen`);
+    }
+    taktZeigen();
+    merken();
+  }
+
   function aendern(aktion) {
     const m = NotenXML.takt(P.doc, editorTakt);
     if (!m) return;
     const liste = NotenXML.noten(m);
     const n = liste[editorAuswahl];
     if (!n) return;
-    P.rueckgaengig.push(NotenXML.alsText(P.doc));
-    if (P.rueckgaengig.length > 50) P.rueckgaengig.shift();
+    standMerken(standVorher());
     const z = NotenXML.zustandBei(P.doc, editorTakt);
     if (NotenXML.faulenzerAufloesen(P.doc, editorTakt)) melden("Faulenzer aufgelöst – der Takt wird ausgeschrieben");
     aktion(n, z, liste);
@@ -849,11 +950,9 @@ const Partitur = (() => {
    *  Nummern – Bildausschnitt, Markierung und „bestätigt“ wandern mit. danach(ergebnis): Nacharbeit vor dem Zeichnen. */
   function taktUmbauen(aktion, meldung, danach) {
     if (editorTakt === null) return;
-    P.rueckgaengig.push({ xml: NotenXML.alsText(P.doc), takte: Array.from(P.takte.values()),
-                          bestaetigt: Array.from(P.bestaetigt), takt: editorTakt });
-    if (P.rueckgaengig.length > 50) P.rueckgaengig.shift();
-    const ergebnis = aktion();
-    if (!ergebnis) { P.rueckgaengig.pop(); return; }
+    const vorher = standVorher(true), ergebnis = aktion();
+    if (!ergebnis) return;
+    standMerken(vorher);
     const neu = new Map();
     for (const [nr, t] of P.takte) {
       const n = ergebnis.karte.get(nr);
@@ -870,16 +969,16 @@ const Partitur = (() => {
     P.geaendert = P.handarbeit = true;
     zeichnen();
     editorZeichnen();
+    taktZeigen();
     merken();
     if (meldung) melden(meldung);
   }
 
   /* Textangaben und Studierzeichen eines Takts: ansehen, löschen, hinzufügen. false: Es war nichts zu ändern. */
   function textAendern(aktion) {
-    const vorher = NotenXML.alsText(P.doc);
+    const vorher = standVorher();
     if (aktion() === false) return false;
-    P.rueckgaengig.push(vorher);
-    if (P.rueckgaengig.length > 50) P.rueckgaengig.shift();
+    standMerken(vorher);
     P.geaendert = P.handarbeit = true;
     zeichnen();
     editorZeichnen();
@@ -1017,7 +1116,7 @@ const Partitur = (() => {
     if (d.returnValue !== "ok" || editorTakt === null) return;
     const [taktart, tonart, schluessel] = ["taktart", "tonart", "schluessel"].map((n) => d.querySelector(`[name=${n}]`).value);
     const a = NotenXML.angabenBei(P.doc, editorTakt);
-    const vorher = { xml: NotenXML.alsText(P.doc), takte: Array.from(P.takte.values()), bestaetigt: Array.from(P.bestaetigt), takt: editorTakt };
+    const vorher = standVorher(true);
     const passte = new Set();
     const stueck = NotenXML.ueberblick(P.doc);
     for (let n = a.takt; n <= a.taktartBis; n++) if (NotenXML.pruefen(P.doc, n, stueck).ok) passte.add(n);
@@ -1025,8 +1124,7 @@ const Partitur = (() => {
     const neueTonart = NotenXML.tonartSetzen(P.doc, editorTakt, tonart === "" ? null : Number(tonart));
     const neuerSchluessel = NotenXML.schluesselAendern(P.doc, editorTakt, schluessel || null);
     if (!neueTaktart && !neueTonart && !neuerSchluessel) return;
-    P.rueckgaengig.push(vorher);
-    if (P.rueckgaengig.length > 50) P.rueckgaengig.shift();
+    standMerken(vorher);
     if (neueTaktart) laengenNeuBewerten(a.takt, a.taktartBis, passte);
     P.geaendert = P.handarbeit = true;
     zeichnen();
@@ -1164,6 +1262,7 @@ const Partitur = (() => {
       $(id).addEventListener("click", () =>
         taktUmbauen(() => NotenXML.mehrtaktpauseSetzen(P.doc, editorTakt, NotenXML.pausenLaenge(P.doc, editorTakt) + schritt)));
     }
+    $("#takt-vorschau").addEventListener("click", noteAusBild);
     $("#takt-hoch").addEventListener("click", () => aendern((n, z) => NotenXML.stufe(n.el, 1, z.fifths)));
     $("#takt-runter").addEventListener("click", () => aendern((n, z) => NotenXML.stufe(n.el, -1, z.fifths)));
     for (const k of document.querySelectorAll("#takt-werkzeug [data-alter]")) {
@@ -1178,33 +1277,14 @@ const Partitur = (() => {
     $("#takt-punkt").addEventListener("click", () => aendern((n) => NotenXML.notenwertSetzen(n.el, n.typ, n.punkte ? 0 : 1, n.triole)));
     $("#takt-triole").addEventListener("click", () => aendern((n) => NotenXML.notenwertSetzen(n.el, n.typ, n.punkte, !n.triole)));
     $("#takt-kreuz").addEventListener("click", () => aendern((n) => NotenXML.kreuzUmschalten(n.el)));
-    $("#takt-pause").addEventListener("click", () => aendern((n, z, liste) => {
-      const vorlage = liste.slice(0, editorAuswahl).reverse().find((x) => !x.pause);
-      NotenXML.pauseUmschalten(n.el, vorlage);
-    }));
-    $("#takt-neu").addEventListener("click", () => aendern((n) => { NotenXML.einfuegenNach(n.el); editorAuswahl += 1; }));
+    const waehlen = (el) => { editorAuswahl = NotenXML.noten(el.parentNode).findIndex((x) => x.el === el); };
+    $("#takt-pause").addEventListener("click", () => aendern((n) => waehlen(NotenXML.pauseUmschalten(n.el))));
+    $("#takt-neu").addEventListener("click", () => aendern((n) => waehlen(NotenXML.einfuegenNach(n.el))));
     $("#takt-loeschen").addEventListener("click", () => aendern((n) => {
       NotenXML.loeschen(n.el);
       editorAuswahl = Math.max(0, editorAuswahl - 1);
     }));
-    $("#takt-rueckgaengig").addEventListener("click", () => {
-      const alt = P.rueckgaengig.pop();
-      if (!alt) return;
-      if (typeof alt === "string") {
-        P.doc = NotenXML.laden(alt);
-      } else {                                          // Umbau ganzer Takte: auch die Zuordnung zurück
-        P.doc = NotenXML.laden(alt.xml);
-        P.takte = new Map(alt.takte.map((t) => [t.nr, t]));
-        P.bestaetigt = new Set(alt.bestaetigt);
-        editorTakt = alt.takt;
-        editorAuswahl = 0;
-      }
-      kopfSetzen();                                     // der Titel kann inzwischen beim Speichern geändert worden sein
-      P.geaendert = P.handarbeit = true;
-      if (typeof alt === "string") zeichnenBald(); else zeichnen();
-      editorZeichnen();
-      merken();
-    });
+    $("#takt-rueckgaengig").addEventListener("click", ruecknehmen);
     $("#takt-richtig").addEventListener("click", () => {
       P.bestaetigt.add(editorTakt);
       P.geaendert = P.handarbeit = true;
@@ -1222,7 +1302,7 @@ const Partitur = (() => {
       if (n !== null) abspielen(n);
     });
     // „close“ kommt zeitversetzt: nicht zurücksetzen, wenn inzwischen schon ein anderer Takt offen ist
-    $("#dialog-takt").addEventListener("close", () => { if (!$("#dialog-takt").open) editorTakt = null; });
+    $("#dialog-takt").addEventListener("close", () => { if (!$("#dialog-takt").open) { editorTakt = null; rahmenSetzen(); } });
   }
 
   /* ---------- Abspielen ---------- */
